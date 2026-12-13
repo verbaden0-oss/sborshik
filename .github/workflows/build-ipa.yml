@@ -1,0 +1,80 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches:
+      - tg
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Capacitor dependencies
+        run: npm install
+
+      - name: Generate and sync Capacitor iOS project
+        run: |
+          rm -rf ios
+          npx cap add ios
+          node scripts/prepare_ios_assets.mjs
+          npx cap sync ios
+
+      - name: Build unsigned iOS archive
+        run: |
+          ARCHIVE_PATH="$RUNNER_TEMP/Stride.xcarchive"
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            TARGET_FLAG="-workspace ios/App/App.xcworkspace"
+          else
+            TARGET_FLAG="-project ios/App/App.xcodeproj"
+          fi
+          xcodebuild $TARGET_FLAG \
+            -scheme App \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -archivePath "$ARCHIVE_PATH" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="$RUNNER_TEMP/Stride.xcarchive/Products/Applications/App.app"
+          test -d "$APP_PATH"
+          STAGE="$RUNNER_TEMP/ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/App.app"
+          rm -rf "$STAGE/Payload/App.app/_CodeSignature" "$STAGE/Payload/App.app/embedded.mobileprovision"
+          (cd "$STAGE" && zip -qry "$GITHUB_WORKSPACE/Stride-ios-unsigned.ipa" Payload)
+          ls -lh "$GITHUB_WORKSPACE/Stride-ios-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stride-ios-unsigned-ipa
+          path: Stride-ios-unsigned.ipa
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest-ipa --yes --cleanup-tag || true
+          gh release create latest-ipa Stride-ios-unsigned.ipa --title "Stride iOS Unsigned IPA" --notes "Unsigned iOS IPA build"

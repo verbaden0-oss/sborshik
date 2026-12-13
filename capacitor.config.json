@@ -1,0 +1,16 @@
+{
+  "appId": "org.hannits.stride",
+  "appName": "Stride",
+  "webDir": "dist",
+  "ios": {
+    "contentInset": "never",
+    "allowsLinkPreview": false,
+    "scrollEnabled": false,
+    "backgroundColor": "#0E1016"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "sound": "default"
+    }
+  }
+}
