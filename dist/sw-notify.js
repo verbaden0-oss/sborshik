@@ -1,6 +1,26 @@
 /* Дополнение к сервис-воркеру Workbox (importScripts): уведомления Stride. */
 
-/* Push от сервера напоминаний: { title, body, url, tag }. */
+// The window commits this grant only after an addressed registration was acknowledged.
+function pushAllowed(message) {
+  if (!message?.ownerId || !message.bindingId || !message.notification) return Promise.resolve(false)
+  return new Promise(resolve => {
+    const open = self.indexedDB.open('stride')
+    open.onupgradeneeded = () => open.transaction.abort() // never create/upgrade the application DB here
+    open.onerror = open.onblocked = () => resolve(false)
+    open.onsuccess = () => {
+      const db = open.result
+      if (!db.objectStoreNames.contains('_sync')) { db.close(); resolve(false); return }
+      const tx = db.transaction('_sync'), store = tx.objectStore('_sync')
+      const owner = store.get('owner'), binding = store.get('push:binding')
+      tx.onabort = tx.onerror = () => { db.close(); resolve(false) }
+      tx.oncomplete = () => {
+        db.close()
+        try { const b = JSON.parse(binding.result?.value ?? 'null'); resolve(owner.result?.value === message.ownerId && b?.active === true && b.ownerId === message.ownerId && b.bindingId === message.bindingId) } catch { resolve(false) }
+      }
+    }
+  }).catch(() => false)
+}
+
 self.addEventListener('push', (event) => {
   let data = {}
   try {
@@ -8,28 +28,29 @@ self.addEventListener('push', (event) => {
   } catch (e) {
     data = { body: event.data ? event.data.text() : '' }
   }
-  const title = data.title || 'Stride'
-  const tag = data.tag || 'stride-reminder'
-  if ('setAppBadge' in self.navigator) {
-    self.navigator.setAppBadge(1).catch(() => undefined)
-  }
   event.waitUntil(
     (async () => {
+      if (!await pushAllowed(data)) return
+      const message = data.notification, title = message.title || 'Stride', tag = message.tag || 'stride-reminder'
       let existing = []
       try {
         existing = await self.registration.getNotifications({ tag })
       } catch {
         // Matching tags still replace notifications in browsers that support tags but not lookup.
       }
+      if (!await pushAllowed(data)) return
       for (const notification of existing) notification.close()
       await self.registration.showNotification(title, {
-        body: data.body || '',
+        body: message.body || '',
         icon: '/icons/icon-192.png',
         badge: '/icons/icon-192.png',
         tag,
         renotify: existing.length === 0,
-        data: { url: data.url || '/today' },
+        data: { url: message.url || '/today', bindingId: data.bindingId },
       })
+      if (!await pushAllowed(data)) {
+        for (const n of await self.registration.getNotifications({ tag })) if (n.data?.bindingId === data.bindingId) n.close()
+      } else if ('setAppBadge' in self.navigator) self.navigator.setAppBadge(1).catch(() => undefined)
     })(),
   )
 })
