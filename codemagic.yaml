@@ -1,0 +1,53 @@
+workflows:
+  ios-unsigned-ipa:
+    name: Build VPS Desk Unsigned iOS IPA
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      node: 22
+      xcode: latest
+    scripts:
+      - name: Install Capacitor dependencies
+        script: |
+          npm install
+      - name: Generate and sync Capacitor iOS project
+        script: |
+          rm -rf ios
+          npx cap add ios
+          node scripts/prepare_ios_assets.mjs
+          npx cap sync ios
+      - name: Build unsigned iOS archive
+        script: |
+          set -euo pipefail
+          ARCHIVE_PATH="$CM_BUILD_DIR/build/VPSDesk.xcarchive"
+          mkdir -p "$CM_BUILD_DIR/build"
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            TARGET_FLAG="-workspace ios/App/App.xcworkspace"
+          else
+            TARGET_FLAG="-project ios/App/App.xcodeproj"
+          fi
+          xcodebuild $TARGET_FLAG \
+            -scheme App \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$CM_BUILD_DIR/build/DerivedData" \
+            -archivePath "$ARCHIVE_PATH" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+      - name: Package unsigned IPA
+        script: |
+          set -euo pipefail
+          APP_PATH="$CM_BUILD_DIR/build/VPSDesk.xcarchive/Products/Applications/App.app"
+          test -d "$APP_PATH"
+          STAGE="$CM_BUILD_DIR/build/ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/App.app"
+          rm -rf "$STAGE/Payload/App.app/_CodeSignature" "$STAGE/Payload/App.app/embedded.mobileprovision"
+          (cd "$STAGE" && zip -qry "$CM_BUILD_DIR/VPSDesk-ios-unsigned.ipa" Payload)
+          ls -lh "$CM_BUILD_DIR/VPSDesk-ios-unsigned.ipa"
+    artifacts:
+      - VPSDesk-ios-unsigned.ipa
