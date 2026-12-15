@@ -1,0 +1,23 @@
+{
+    "name": "VoxelTear.Physics",
+    "rootNamespace": "VoxelTear.Physics",
+    "references": [
+        "VoxelTear.Core",
+        "VoxelTear.ECS",
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics",
+        "Unity.Entities",
+        "Unity.Transforms",
+        "Unity.Physics"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

@@ -1,0 +1,70 @@
+// Точечная загрузка изменённых данных вокселей в глобальные GPU-пулы (Docs/02, §3).
+// Два ядра вместо одного общего формата: слоты макро-сетки и брики загружаются раздельно,
+// поэтому пустые слоты не тянут за собой 576 байт staging-данных.
+
+#pragma kernel ScatterMacroSlots
+#pragma kernel ScatterBricks
+
+#define EMPTY_HANDLE 0xFFFFFFFFu
+
+// ---------------------------------------------------------------- Макро-сетка
+
+StructuredBuffer<uint2>  _MacroUpdates;          // x = индекс слота, y = новое значение (brickHandle или EMPTY)
+uint                     _MacroUpdateCount;
+RWStructuredBuffer<uint> _GlobalMacroGridBuffer;
+
+[numthreads(64, 1, 1)]
+void ScatterMacroSlots(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _MacroUpdateCount)
+        return;
+    uint2 upd = _MacroUpdates[id.x];
+    _GlobalMacroGridBuffer[upd.x] = upd.y;
+}
+
+// ---------------------------------------------------------------- Брики
+
+struct BrickUpload
+{
+    uint  dstBrickIndex;
+    float stress;
+    uint  pad0;
+    uint  pad1;
+};
+
+StructuredBuffer<BrickUpload> _BrickHeaders;
+StructuredBuffer<uint2>       _StagingOccupancy;   // 8 x uint2 на брик
+StructuredBuffer<uint>        _StagingMaterials;   // 128 x uint на брик
+uint                          _BrickUploadCount;
+uint                          _BrickUploadBase;    // смещение пачки (лимит 65535 групп на dispatch)
+
+RWStructuredBuffer<uint2> _GlobalBrickOccupancyBuffer;
+RWStructuredBuffer<uint>  _GlobalBrickMaterialBuffer;
+RWStructuredBuffer<float> _GlobalBrickStressBuffer;
+
+// 1 группа = 1 брик: потоки 0..7 копируют 64 байта занятости, все 64 потока — по 2 слова материалов.
+[numthreads(64, 1, 1)]
+void ScatterBricks(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
+{
+    uint src = _BrickUploadBase + groupId.x;
+    if (src >= _BrickUploadCount)
+        return;
+
+    BrickUpload hdr = _BrickHeaders[src];
+    if (hdr.dstBrickIndex == EMPTY_HANDLE)
+        return;
+
+    uint tid = localId.x;
+    uint dst = hdr.dstBrickIndex;
+
+    if (tid == 0)
+        _GlobalBrickStressBuffer[dst] = hdr.stress;
+
+    if (tid < 8)
+        _GlobalBrickOccupancyBuffer[dst * 8u + tid] = _StagingOccupancy[src * 8u + tid];
+
+    uint srcMat = src * 128u;
+    uint dstMat = dst * 128u;
+    _GlobalBrickMaterialBuffer[dstMat + tid]       = _StagingMaterials[srcMat + tid];
+    _GlobalBrickMaterialBuffer[dstMat + tid + 64u] = _StagingMaterials[srcMat + tid + 64u];
+}

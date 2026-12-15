@@ -1,0 +1,27 @@
+{
+    "name": "VoxelTear.Editor",
+    "rootNamespace": "VoxelTear.Editor",
+    "references": [
+        "VoxelTear.Core",
+        "VoxelTear.ECS",
+        "Unity.Entities",
+        "Unity.Scenes",
+        "Unity.RenderPipelines.Core.Runtime",
+        "Unity.RenderPipelines.Universal.Runtime",
+        "VoxelTear.Rendering",
+        "VoxelTear.Sandbox",
+        "Unity.Collections",
+        "Unity.Mathematics"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

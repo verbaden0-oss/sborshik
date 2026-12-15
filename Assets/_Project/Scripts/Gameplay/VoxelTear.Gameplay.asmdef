@@ -1,0 +1,29 @@
+{
+    "name": "VoxelTear.Gameplay",
+    "rootNamespace": "VoxelTear.Gameplay",
+    "references": [
+        "VoxelTear.Core",
+        "VoxelTear.ECS",
+        "VoxelTear.Destruction",
+        "VoxelTear.Physics",
+        "VoxelTear.Rendering",
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics",
+        "Unity.Entities",
+        "Unity.Transforms",
+        "Unity.Physics",
+        "Unity.InputSystem",
+        "UnityEngine.UI",
+        "Unity.RenderPipelines.Universal.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

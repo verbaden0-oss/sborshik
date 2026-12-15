@@ -1,0 +1,24 @@
+{
+    "name": "VoxelTear.Sandbox",
+    "rootNamespace": "VoxelTear.Sandbox",
+    "references": [
+        "VoxelTear.Core",
+        "VoxelTear.ECS",
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics",
+        "Unity.Entities",
+        "Unity.Transforms",
+        "VoxelTear.Rendering",
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
