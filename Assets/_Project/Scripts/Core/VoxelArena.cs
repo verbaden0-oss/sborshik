@@ -370,6 +370,10 @@ namespace VoxelTear.Core
             int3 local = VoxelBitMath.LocalCoord(voxel);
             int bit = VoxelBitMath.BitIndex(local);
 
+            // Урон принадлежит конкретному материалу ячейки, не месту в брике.
+            if (h != EmptyHandle && HasDamage((int)h) && d.Materials.ElementAt((int)h).Get(bit) != material)
+                d.Damages.ElementAt((int)d.BrickDamageIndex[(int)h]).Set(bit, 0);
+
             if (material == 0)
             {
                 if (h == EmptyHandle)

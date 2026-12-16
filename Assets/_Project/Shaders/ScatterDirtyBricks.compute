@@ -41,6 +41,8 @@ uint                          _BrickUploadBase;    // смещение пачк�
 RWStructuredBuffer<uint2> _GlobalBrickOccupancyBuffer;
 RWStructuredBuffer<uint>  _GlobalBrickMaterialBuffer;
 RWStructuredBuffer<float> _GlobalBrickStressBuffer;
+StructuredBuffer<uint>    _StagingDamage;
+RWStructuredBuffer<uint>  _GlobalBrickDamageBuffer;
 
 // 1 группа = 1 брик: потоки 0..7 копируют 64 байта занятости, все 64 потока — по 2 слова материалов.
 [numthreads(64, 1, 1)]
@@ -63,6 +65,7 @@ void ScatterBricks(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
     if (tid < 8)
         _GlobalBrickOccupancyBuffer[dst * 8u + tid] = _StagingOccupancy[src * 8u + tid];
 
+    _GlobalBrickDamageBuffer[dst * 64u + tid] = _StagingDamage[src * 64u + tid];
     uint srcMat = src * 128u;
     uint dstMat = dst * 128u;
     _GlobalBrickMaterialBuffer[dstMat + tid]       = _StagingMaterials[srcMat + tid];

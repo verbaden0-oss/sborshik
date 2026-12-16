@@ -1,0 +1,15 @@
+{
+    "name": "VoxelTear.VoxImport",
+    "rootNamespace": "VoxelTear.VoxImport",
+    "references": [
+        "VoxelTear.Core",
+        "VoxelTear.ECS",
+        "VoxelTear.Rendering",
+        "Unity.Collections",
+        "Unity.Entities",
+        "Unity.Entities.Hybrid",
+        "Unity.Mathematics",
+        "Unity.Transforms"
+    ],
+    "autoReferenced": true
+}

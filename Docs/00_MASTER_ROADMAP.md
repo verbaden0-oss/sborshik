@@ -1,5 +1,7 @@
 # 00. Генеральный пошаговый план разработки (`VoxelTeardownUnity`)
 
+> Здесь сохранена исходная техническая спецификация M0–M7. [План до релиза 1.0](06_PRODUCTION_PLAN.md) связывает её с игровыми сценариями, трудозатратами и приёмкой. Раздел 4a ниже — исторический срез до прогона Unity; [результаты прогона и границы проверки](06_PRODUCTION_PLAN.md#baseline) приведены отдельно.
+
 ## 1. Обзор проекта и целевые метрики производительности
 
 **Цель проекта:** разработать прототип и масштабируемое ядро воксельной игры с глубокой физической разрушаемостью в духе *Teardown* на базе **Unity 6 (`6000.3 LTS`)** с полным стеком **DOTS** (`Entities`, `Entities.Graphics`, `Unity Physics`, `Burst`, `Collections`, `Mathematics`), гибридным **GPU 3D DDA Raymarching** в **URP** (без полигонального мешинга вокселей) и полноценной структурной физикой обрушений.
@@ -293,8 +295,8 @@ flowchart LR
 
 ## 6. Реестр всей документации
 
-1. [01_ARCHITECTURE_AND_DOTS_ECS.md](file:///c:/Users/Пк/Desktop/Оптимист/VoxelTeardownUnity/Docs/01_ARCHITECTURE_AND_DOTS_ECS.md) — Модель OVV, `VoxelArena`, битовая индексация бриков, ECS-компоненты, `IEnableableComponent`, таблица 256 материалов и порядок систем.
-2. [02_HYBRID_RAYMARCHING_URP.md](file:///c:/Users/Пк/Desktop/Оптимист/VoxelTeardownUnity/Docs/02_HYBRID_RAYMARCHING_URP.md) — `Cull Front` OBB-прокси, расчёт VRAM пулов, Compute Scatter upload, двухуровневый 3D DDA, Voxel AO и 4 прохода URP HLSL с `SV_Depth`.
-3. [03_DESTRUCTION_AND_STRESS_SOLVER.md](file:///c:/Users/Пк/Desktop/Оптимист/VoxelTeardownUnity/Docs/03_DESTRUCTION_AND_STRESS_SOLVER.md) — Маски разрушения материалов, локальный Cavity BFS, 64-битный Flood-Fill + CCL, макро-солвер напряжений Мора—Кулона и `FrameBudgetScheduler`.
-4. [04_UNITY_PHYSICS_AND_DEBRIS.md](file:///c:/Users/Пк/Desktop/Оптимист/VoxelTeardownUnity/Docs/04_UNITY_PHYSICS_AND_DEBRIS.md) — 3D Box-Greedy Merging, Physics LOD `2×2×2`, теорема Штейнера (CoM & Inertia), `CompoundCollider`, ударный урон `ICollisionEventsJob` и пирамида Tier A/B/C.
-5. [05_VOX_IMPORTER_WEAPONS_AND_SANDBOX.md](file:///c:/Users/Пк/Desktop/Оптимист/VoxelTeardownUnity/Docs/05_VOX_IMPORTER_WEAPONS_AND_SANDBOX.md) — Парсер `.vox` (`SIZE`/`XYZI`/`RGBA`/`MATL`/`nTRN`), конвертация `Z-Up -> Y-Up`, FPS/PhysGrabber, Кувалда/Дробовик/C4/Сканер и Полигон Сноса.
+1. [01_ARCHITECTURE_AND_DOTS_ECS.md](01_ARCHITECTURE_AND_DOTS_ECS.md) — Модель OVV, `VoxelArena`, битовая индексация бриков, ECS-компоненты, `IEnableableComponent`, таблица 256 материалов и порядок систем.
+2. [02_HYBRID_RAYMARCHING_URP.md](02_HYBRID_RAYMARCHING_URP.md) — `Cull Front` OBB-прокси, расчёт VRAM пулов, Compute Scatter upload, двухуровневый 3D DDA, Voxel AO и 4 прохода URP HLSL с `SV_Depth`.
+3. [03_DESTRUCTION_AND_STRESS_SOLVER.md](03_DESTRUCTION_AND_STRESS_SOLVER.md) — Маски разрушения материалов, локальный Cavity BFS, 64-битный Flood-Fill + CCL, макро-солвер напряжений Мора—Кулона и `FrameBudgetScheduler`.
+4. [04_UNITY_PHYSICS_AND_DEBRIS.md](04_UNITY_PHYSICS_AND_DEBRIS.md) — 3D Box-Greedy Merging, Physics LOD `2×2×2`, теорема Штейнера (CoM & Inertia), `CompoundCollider`, ударный урон `ICollisionEventsJob` и пирамида Tier A/B/C.
+5. [05_VOX_IMPORTER_WEAPONS_AND_SANDBOX.md](05_VOX_IMPORTER_WEAPONS_AND_SANDBOX.md) — Парсер `.vox` (`SIZE`/`XYZI`/`RGBA`/`MATL`/`nTRN`), конвертация `Z-Up -> Y-Up`, FPS/PhysGrabber, Кувалда/Дробовик/C4/Сканер и Полигон Сноса.

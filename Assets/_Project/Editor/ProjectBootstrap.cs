@@ -26,6 +26,7 @@ namespace VoxelTear.Editor
         public const string PipelineAssetPath = SettingsDir + "/URP_VoxelAsset.asset";
         public const string RendererDataPath  = SettingsDir + "/URP_VoxelRenderer.asset";
         public const string MainScenePath     = ScenesDir + "/DemolitionSandbox.unity";
+        public const string WorkshopScenePath = ScenesDir + "/Workshop.unity";
         public const string SubScenePath      = ScenesDir + "/DemolitionSandbox_World.unity";
         public const string BenchmarkScenePath = ScenesDir + "/M2_RenderBenchmark.unity";
 
@@ -80,7 +81,7 @@ namespace VoxelTear.Editor
             EnsureRenderAssets();
             EnsureBenchmarkScene();
             if (!Application.isBatchMode)
-                EditorSceneManager.OpenScene(MainScenePath, OpenSceneMode.Single);
+                EditorSceneManager.OpenScene(File.Exists(WorkshopScenePath) ? WorkshopScenePath : MainScenePath, OpenSceneMode.Single);
 
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
@@ -198,7 +199,10 @@ namespace VoxelTear.Editor
         static void EnsureBenchmarkScene()
         {
             if (File.Exists(BenchmarkScenePath))
+            {
+                AddSceneToBuild(BenchmarkScenePath);
                 return;
+            }
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
 
@@ -278,6 +282,7 @@ namespace VoxelTear.Editor
                 EditorSceneManager.SaveScene(main, MainScenePath);
             }
 
+            if (File.Exists(WorkshopScenePath)) AddSceneToBuild(WorkshopScenePath);
             AddSceneToBuild(MainScenePath);
         }
 

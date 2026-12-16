@@ -1,0 +1,13 @@
+{
+    "name": "VoxelTear.VoxImport.Editor",
+    "rootNamespace": "VoxelTear.VoxImport.Editor",
+    "references": [
+        "VoxelTear.Core",
+        "VoxelTear.VoxImport",
+        "Unity.Mathematics"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "autoReferenced": true
+}

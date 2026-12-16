@@ -4,6 +4,7 @@ using Unity.Entities;
 using Unity.Jobs;
 using Unity.Mathematics;
 using Unity.Physics;
+using Unity.Physics.Extensions;
 using Unity.Transforms;
 using VoxelTear.Core;
 using VoxelTear.ECS.Components;
@@ -19,6 +20,7 @@ namespace VoxelTear.Physics
     {
         public BlobAssetReference<Collider> Collider;
         public int BoxCount;
+        public float Mass;
         public bool UsedPhysicsLod;
     }
 
@@ -59,7 +61,7 @@ namespace VoxelTear.Physics
                 .Build(ref state);
             m_OrphanQuery = new EntityQueryBuilder(Allocator.Temp)
                 .WithAll<VoxelColliderOwnership>()
-                .WithNone<VoxelVolumeHeader>()
+                .WithNone<VoxelVolumeHeader, PhysicsCollider>()
                 .Build(ref state);
             m_OwnedQuery = new EntityQueryBuilder(Allocator.Temp)
                 .WithAll<VoxelColliderOwnership>()
@@ -163,7 +165,7 @@ namespace VoxelTear.Physics
                 return;
             }
 
-            var ownership = new VoxelColliderOwnership { Collider = collider, BoxCount = boxCount, UsedPhysicsLod = usedLod };
+            var ownership = new VoxelColliderOwnership { Collider = collider, BoxCount = boxCount, Mass = mass.Mass, UsedPhysicsLod = usedLod };
             if (em.HasComponent<VoxelColliderOwnership>(e)) em.SetComponentData(e, ownership);
             else em.AddComponentData(e, ownership);
 
@@ -185,11 +187,31 @@ namespace VoxelTear.Physics
             }
 
             var physicsMass = CreatePhysicsMass(mass, collider);
-            if (em.HasComponent<PhysicsMass>(e)) em.SetComponentData(e, physicsMass);
+            var t = em.GetComponentData<LocalTransform>(e);
+            var velocity = em.HasComponent<PhysicsVelocity>(e) ? em.GetComponentData<PhysicsVelocity>(e) : default;
+            if (em.HasComponent<PhysicsMass>(e))
+            {
+                // После карвинга могут измениться как центр масс, так и главные оси инерции.
+                var old = em.GetComponentData<PhysicsMass>(e);
+                float3 omega = velocity.GetAngularVelocityWorldSpace(old, t.Rotation);
+                velocity.Linear += math.cross(omega, math.rotate(t.Rotation, physicsMass.CenterOfMass - old.CenterOfMass) * t.Scale);
+                velocity.SetAngularVelocityWorldSpace(physicsMass, t.Rotation, omega);
+                em.SetComponentData(e, physicsMass);
+            }
             else em.AddComponentData(e, physicsMass);
 
-            if (!em.HasComponent<PhysicsVelocity>(e))
-                em.AddComponentData(e, new PhysicsVelocity());
+            if (em.HasComponent<DebrisBody>(e))
+            {
+                var body = em.GetComponentData<DebrisBody>(e);
+                if (body.InitializeVelocity)
+                {
+                    velocity.SetAngularVelocityWorldSpace(physicsMass, t.Rotation, body.InitialAngularWorld);
+                    body.InitializeVelocity = false;
+                    em.SetComponentData(e, body);
+                }
+            }
+            if (em.HasComponent<PhysicsVelocity>(e)) em.SetComponentData(e, velocity);
+            else em.AddComponentData(e, velocity);
             if (!em.HasComponent<PhysicsDamping>(e))
                 em.AddComponentData(e, new PhysicsDamping { Linear = 0.01f, Angular = 0.05f });
         }
@@ -265,12 +287,24 @@ namespace VoxelTear.Physics
                 Masses[i] = VoxelMassPropertiesCalculator.Compute(Arena, header.ArenaMacroOffset, header.BrickDims,
                     header.VoxelSize, gridOrigin, ref Palette.Value.Materials);
 
+                bool impacts = !header.HasFlag(VoxelVolumeFlags.IsAnchored) && !header.HasFlag(VoxelVolumeFlags.IsStaticTerrain);
+                if (header.HasFlag(VoxelVolumeFlags.IsDebrisTierB) && header.ActiveVoxelCount > 0 &&
+                    Arena.TryComputeTightVoxelBounds(header.ArenaMacroOffset, header.BrickDims, out int3 min, out int3 max))
+                {
+                    var simple = new NativeList<VoxelBox>(1, Allocator.Temp);
+                    simple.Add(new VoxelBox { Min = min, Size = max - min + 1 });
+                    BoxCounts[i] = 1;
+                    UsedLod[i] = false;
+                    Colliders[i] = CreateCollider(simple, header.VoxelSize, gridOrigin, impacts);
+                    return;
+                }
+
                 int3 dims = header.VoxelDims;
                 var dense = new NativeArray<byte>(dims.x * dims.y * dims.z, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
                 VoxelBoxGreedy.BuildDense(Arena, header.ArenaMacroOffset, header.BrickDims, dims, dense);
 
                 float cellSize = header.VoxelSize;
-                bool lod = header.ActiveVoxelCount > LodThreshold;
+                bool lod = header.ActiveVoxelCount > LodThreshold && !header.HasFlag(VoxelVolumeFlags.PreciseCollider);
                 var grid = dense;
                 int3 gridDims = dims;
                 if (lod)
@@ -286,10 +320,10 @@ namespace VoxelTear.Physics
 
                 BoxCounts[i] = boxes.Length;
                 UsedLod[i] = lod;
-                Colliders[i] = CreateCollider(boxes, cellSize, gridOrigin);
+                Colliders[i] = CreateCollider(boxes, cellSize, gridOrigin, impacts);
             }
 
-            static BlobAssetReference<Collider> CreateCollider(NativeList<VoxelBox> boxes, float cellSize, float3 gridOrigin)
+            static BlobAssetReference<Collider> CreateCollider(NativeList<VoxelBox> boxes, float cellSize, float3 gridOrigin, bool impacts)
             {
                 if (boxes.Length == 0)
                     return default;
@@ -298,6 +332,7 @@ namespace VoxelTear.Physics
                 var material = Material.Default;
                 material.Friction = DefaultFriction;
                 material.Restitution = DefaultRestitution;
+                if (impacts) material.CollisionResponse = CollisionResponsePolicy.CollideRaiseCollisionEvents;
                 float bevel = math.min(0.01f, cellSize * 0.1f);
 
                 if (boxes.Length == 1)

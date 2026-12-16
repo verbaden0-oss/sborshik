@@ -42,6 +42,7 @@ namespace VoxelTear.Rendering
     {
         public const int OccupancyWordsPerBrick = 8;   // ulong (= uint2 на GPU)
         public const int MaterialWordsPerBrick = 128;  // uint
+        public const int DamageWordsPerBrick = 64; // восемь визуальных значений по 4 бита в uint
         const int MaxGroupsPerDispatch = 65535;
         const int ThreadsPerGroup = 64;
 
@@ -49,6 +50,8 @@ namespace VoxelTear.Rendering
         static readonly int s_OccupancyId     = Shader.PropertyToID("_GlobalBrickOccupancyBuffer");
         static readonly int s_MaterialId      = Shader.PropertyToID("_GlobalBrickMaterialBuffer");
         static readonly int s_StressId        = Shader.PropertyToID("_GlobalBrickStressBuffer");
+        static readonly int s_DamageId        = Shader.PropertyToID("_GlobalBrickDamageBuffer");
+        static readonly int s_StagingDmgId    = Shader.PropertyToID("_StagingDamage");
         static readonly int s_PaletteId       = Shader.PropertyToID("_GlobalPaletteBuffer");
         static readonly int s_MacroUpdatesId  = Shader.PropertyToID("_MacroUpdates");
         static readonly int s_MacroCountId    = Shader.PropertyToID("_MacroUpdateCount");
@@ -64,6 +67,7 @@ namespace VoxelTear.Rendering
 
         GraphicsBuffer m_MacroGrid, m_Occupancy, m_Materials, m_Stress, m_Palette;
         GraphicsBuffer m_MacroUpdates, m_Headers, m_StagingOcc, m_StagingMat;
+        GraphicsBuffer m_Damage, m_StagingDmg;
 
         public int MacroCapacity { get; private set; }
         public int BrickCapacity { get; private set; }
@@ -74,7 +78,7 @@ namespace VoxelTear.Rendering
 
         public long PoolBytes =>
             (long)MacroCapacity * 4 +
-            (long)BrickCapacity * (OccupancyWordsPerBrick * 8 + MaterialWordsPerBrick * 4 + 4) +
+            (long)BrickCapacity * (OccupancyWordsPerBrick * 8 + MaterialWordsPerBrick * 4 + DamageWordsPerBrick * 4 + 4) +
             VoxelMaterialPalette.Count * 16;
 
         public VoxelGpuPoolManager(ComputeShader scatterCompute, int initialMacroSlots, int initialBricks)
@@ -107,6 +111,11 @@ namespace VoxelTear.Rendering
             return true;
         }
 
+        internal void ResetFrameCounters()
+        {
+            UploadedMacroSlotsLastFrame = UploadedBricksLastFrame = 0;
+        }
+
         public void UploadPalette(NativeArray<GpuMaterialEntry> entries)
         {
             m_Palette.SetData(entries);
@@ -119,7 +128,8 @@ namespace VoxelTear.Rendering
         /// и брики (headers[i] + 8 ulong occupancy + 128 uint материалов на брик i).
         /// </summary>
         public void Upload(NativeArray<uint2> macroUpdates, NativeArray<BrickUploadHeader> headers,
-                           NativeArray<ulong> stagingOccupancy, NativeArray<uint> stagingMaterials)
+                           NativeArray<ulong> stagingOccupancy, NativeArray<uint> stagingMaterials,
+                           NativeArray<uint> stagingDamage)
         {
             UploadedMacroSlotsLastFrame = macroUpdates.Length;
             UploadedBricksLastFrame = headers.Length;
@@ -144,6 +154,8 @@ namespace VoxelTear.Rendering
                 EnsureStaging(ref m_Headers, headers.Length, 16);
                 EnsureStaging(ref m_StagingOcc, headers.Length * OccupancyWordsPerBrick, 8);
                 EnsureStaging(ref m_StagingMat, headers.Length * MaterialWordsPerBrick, 4);
+                EnsureStaging(ref m_StagingDmg, headers.Length * DamageWordsPerBrick, 4);
+                m_StagingDmg.SetData(stagingDamage);
                 m_Headers.SetData(headers);
                 m_StagingOcc.SetData(stagingOccupancy);
                 m_StagingMat.SetData(stagingMaterials);
@@ -154,6 +166,8 @@ namespace VoxelTear.Rendering
                 m_Compute.SetBuffer(m_BrickKernel, s_OccupancyId, m_Occupancy);
                 m_Compute.SetBuffer(m_BrickKernel, s_MaterialId, m_Materials);
                 m_Compute.SetBuffer(m_BrickKernel, s_StressId, m_Stress);
+                m_Compute.SetBuffer(m_BrickKernel, s_DamageId, m_Damage);
+                m_Compute.SetBuffer(m_BrickKernel, s_StagingDmgId, m_StagingDmg);
                 m_Compute.SetInt(s_BrickCountId, headers.Length);
 
                 // 1 группа = 1 брик; лимит групп на dispatch обходим пачками
@@ -174,6 +188,8 @@ namespace VoxelTear.Rendering
             m_Headers?.Release();
             m_StagingOcc?.Release();
             m_StagingMat?.Release();
+            m_StagingDmg?.Release();
+            m_StagingDmg = null;
             m_Palette = m_MacroUpdates = m_Headers = m_StagingOcc = m_StagingMat = null;
         }
 
@@ -188,6 +204,7 @@ namespace VoxelTear.Rendering
             m_Occupancy = new GraphicsBuffer(GraphicsBuffer.Target.Structured, bricks * OccupancyWordsPerBrick, 8) { name = "_GlobalBrickOccupancyBuffer" };
             m_Materials = new GraphicsBuffer(GraphicsBuffer.Target.Structured, bricks * MaterialWordsPerBrick, 4) { name = "_GlobalBrickMaterialBuffer" };
             m_Stress    = new GraphicsBuffer(GraphicsBuffer.Target.Structured, bricks, 4) { name = "_GlobalBrickStressBuffer" };
+            m_Damage    = new GraphicsBuffer(GraphicsBuffer.Target.Structured, bricks * DamageWordsPerBrick, 4) { name = "_GlobalBrickDamageBuffer" };
 
             // Начальное состояние: все слоты пусты, напряжения нулевые (содержимое новых буферов не определено).
             using (var empty = new NativeArray<uint>(macroSlots, Allocator.Temp, NativeArrayOptions.UninitializedMemory))
@@ -203,6 +220,7 @@ namespace VoxelTear.Rendering
             Shader.SetGlobalBuffer(s_OccupancyId, m_Occupancy);
             Shader.SetGlobalBuffer(s_MaterialId, m_Materials);
             Shader.SetGlobalBuffer(s_StressId, m_Stress);
+            Shader.SetGlobalBuffer(s_DamageId, m_Damage);
         }
 
         void ReleasePools()
@@ -211,6 +229,8 @@ namespace VoxelTear.Rendering
             m_Occupancy?.Release();
             m_Materials?.Release();
             m_Stress?.Release();
+            m_Damage?.Release();
+            m_Damage = null;
             m_MacroGrid = m_Occupancy = m_Materials = m_Stress = null;
         }
 

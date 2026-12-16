@@ -15,6 +15,15 @@ namespace VoxelTear.ECS.Components
         IsDebrisTierA   = 1 << 3, // Крупный обломок (> 12 вокселей)
         IsDebrisTierB   = 1 << 4, // Мелкий обломок (4..12 вокселей, без дальнейшего сплита)
         NoCollider      = 1 << 5, // Только визуал: физическое тело не создаётся (стенды, декор)
+        PreciseCollider = 1 << 6, // Критичные проёмы и полы: нельзя наращивать поверхность до 2×2×2.
+    }
+
+    /// <summary>Сцена-владелец процедурных OVV; наследуется всеми физическими обломками.</summary>
+    public struct SandboxOwner : IComponentData
+    {
+        public int Id;
+        public byte Station;
+        public byte SampleId; // 1–5 у сменных панелей, 0 у прочих объектов.
     }
 
     /// <summary>Заголовок OVV в ECS-чанке (~44 байта). Сами воксели живут в VoxelArena.</summary>
@@ -46,8 +55,48 @@ namespace VoxelTear.ECS.Components
     /// <summary>Включается после карвинга/спавна; сбрасывается после Compute Scatter в GPU.</summary>
     public struct VoxelGpuDirty : IComponentData, IEnableableComponent { }
 
+    /// <summary>Слоты изменённых бриков. Пустой список при VoxelGpuDirty означает полную загрузку OVV.</summary>
+    [InternalBufferCapacity(4)]
+    public struct VoxelChangedBrick : IBufferElementData
+    {
+        public int MacroSlot;
+    }
+
+    /// <summary>Однокадровый поток микрокрошки из Simulation в Presentation. CPU-коллайдер не нужен.</summary>
+    [InternalBufferCapacity(0)]
+    public struct MicroDebrisSpawn : IBufferElementData
+    {
+        public const int MaxCount = 65536;
+        public float3 Position;
+        public float Size;
+        public float3 Velocity;
+        public uint Color;
+        public float BirthTime;
+        public float Lifetime;
+        public float2 Spin;
+    }
+
     /// <summary>Включается после карвинга; сбрасывается после BFS/Flood-Fill/Stress.</summary>
     public struct VoxelIntegrityDirty : IComponentData, IEnableableComponent { }
+
+    /// <summary>Остаточный импульс последнего разрушения для отделившихся островов.</summary>
+    public struct VoxelSplitImpulse : IComponentData
+    {
+        public float3 Center;
+        public float Strength;
+    }
+
+    /// <summary>Нужен новый расчёт нагрузок после изменения формы или опор.</summary>
+    public struct VoxelStressDirty : IComponentData, IEnableableComponent { }
+
+    [InternalBufferCapacity(0)]
+    public struct VoxelBrickStress : IBufferElementData
+    {
+        public int MacroSlot;
+        public float Ratio;
+        public float3 Displacement;
+        public ushort Age;
+    }
 
     /// <summary>Включается при изменении геометрии; сбрасывается после сборки CompoundCollider.</summary>
     public struct VoxelColliderDirty : IComponentData, IEnableableComponent { }

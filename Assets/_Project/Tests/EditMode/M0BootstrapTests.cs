@@ -84,6 +84,15 @@ namespace VoxelTear.Tests.EditMode
             Assert.IsTrue(inBuild, "DemolitionSandbox не добавлена в Build Settings");
         }
 
+        [TestCase(ProjectBootstrap.WorkshopScenePath)]
+        [TestCase(ProjectBootstrap.MainScenePath)]
+        [TestCase(ProjectBootstrap.BenchmarkScenePath)]
+        public void AllSerializedScriptsResolveAndEntriesAreUnique(string path) =>
+            WorkshopValidation.CheckScene(path);
+
+        [Test]
+        public void RenderSettingsResolveToRealTypeAndUsableShader() => WorkshopValidation.CheckRenderResources();
+
         static SerializedProperty Prop(SerializedObject so, string name)
         {
             var p = so.FindProperty(name);

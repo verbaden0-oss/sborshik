@@ -50,12 +50,61 @@ Shader "VoxelTear/VoxelObbRaymarch"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "VoxelObbCommon.hlsl"
 
+            StructuredBuffer<uint> _GlobalBrickDamageBuffer;
+
             half3 StressHeat(float s)
             {
                 // зелёный -> жёлтый -> красный (s = доля от предела прочности шва)
                 s = saturate(s);
                 return (s < 0.5) ? lerp(half3(0.1, 0.85, 0.2), half3(1.0, 0.9, 0.1), s * 2.0)
                                  : lerp(half3(1.0, 0.9, 0.1), half3(1.0, 0.08, 0.05), s * 2.0 - 1.0);
+            }
+
+            // Декор в локальной сетке: рисунок не скользит при повороте или переносе детали.
+            float TileNoise(float2 p)
+            {
+                float3 q = frac(float3(p.xyx) * float3(0.1031, 0.11369, 0.13787));
+                q += dot(q, q.yzx + 19.19);
+                return frac((q.x + q.y) * q.z);
+            }
+
+            half3 SurfaceDetail(VT_SurfaceHit h, half3 albedo)
+            {
+                uint id = h.voxel.materialId;
+                float3 n = abs(float3(h.voxel.normal));
+                float2 uv = n.y > 0.5 ? h.hitGrid.xz : (n.x > 0.5 ? h.hitGrid.zy : h.hitGrid.xy);
+                float2 footprint = max(0.001, fwidth(uv));
+                float visible = saturate(1.0 - 1.3 * max(footprint.x, footprint.y));
+
+                if (id == 4u)
+                {
+                    float row = floor(uv.y * 0.5);
+                    float2 tile = float2(uv.x * 0.25 + frac(row * 0.5), uv.y * 0.5);
+                    float2 edge = (0.5 - abs(frac(tile) - 0.5)) * float2(4.0, 2.0);
+                    float2 joint = 1.0 - smoothstep(0.035 - footprint, 0.035 + footprint, edge);
+                    albedo *= 0.82 + 0.39 * TileNoise(floor(tile));
+                    albedo = lerp(albedo, half3(0.31, 0.235, 0.175), max(joint.x, joint.y) * visible);
+                }
+                else if (id == 2u || id == 3u)
+                {
+                    float strip = uv.y * 0.5;
+                    float phase = TileNoise(float2(floor(strip), 1.0)) * 6.283;
+                    float grain = sin(uv.y * 14.0 + phase + sin(uv.x * 0.86 + phase));
+                    float seam = 1.0 - smoothstep(0.008, 0.022 + 0.4 * footprint.y, 0.5 - abs(frac(strip) - 0.5));
+                    albedo *= (0.93 + phase * 0.024) * (1.0 + visible * (grain * 0.055 - seam * 0.32));
+                }
+                else if (id == 5u)
+                {
+                    float2 p = uv / 10;
+                    float seam = max(abs(frac(p.x) - 0.5), abs(frac(p.y) - 0.5));
+                    albedo *= 0.95 + 0.09 * TileNoise(floor(p)) - visible * smoothstep(0.491, 0.499, seam) * 0.23;
+                }
+                else if (id == 1u)
+                {
+                    float streak = frac((uv.x - uv.y * 0.53) / 12);
+                    albedo *= half3(0.58, 0.88, 1.0) * (0.83 + 0.17 * smoothstep(0.70, 0.74, streak));
+                }
+                return albedo;
             }
 
             half4 Frag(VT_Varyings input, out float outDepth : VT_CONSERVATIVE_DEPTH) : SV_Target
@@ -76,7 +125,11 @@ Shader "VoxelTear/VoxelObbRaymarch"
 
                 VT_GpuMaterial mat = _GlobalPaletteBuffer[surf.voxel.materialId];
                 float4 albedoSrgb = VT_UnpackRGBA8(mat.albedoRGBA);
-                half3 albedo = FastSRGBToLinear(albedoSrgb.rgb);
+                half3 albedo = SurfaceDetail(surf, FastSRGBToLinear(albedoSrgb.rgb));
+                uint3 cell = (uint3)surf.voxel.voxel & 7u;
+                uint damageWord = _GlobalBrickDamageBuffer[surf.voxel.brickHandle * 64u + cell.x + 8u * cell.z];
+                half damage = ((damageWord >> (cell.y * 4u)) & 15u) / 15.0;
+                albedo *= (1.0 - 0.55 * damage);
                 half roughness = (mat.surfaceBits & 255u) / 255.0;
                 half metallic  = ((mat.surfaceBits >> 8) & 255u) / 255.0;
                 half emissive  = ((mat.surfaceBits >> 16) & 255u) / 255.0;

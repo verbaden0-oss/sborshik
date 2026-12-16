@@ -4,6 +4,9 @@
     "references": [
         "VoxelTear.Core",
         "VoxelTear.ECS",
+        "VoxelTear.Destruction",
+        "VoxelTear.Gameplay",
+        "VoxelTear.VoxImport",
         "Unity.Entities",
         "Unity.Scenes",
         "UnityEngine.TestRunner",

@@ -1,0 +1,27 @@
+{
+    "name": "VoxelTear.Tests.VoxImport",
+    "rootNamespace": "VoxelTear.Tests.VoxImport",
+    "references": [
+        "VoxelTear.Core",
+        "VoxelTear.ECS",
+        "VoxelTear.VoxImport",
+        "VoxelTear.VoxImport.Editor",
+        "Unity.Collections",
+        "Unity.Entities",
+        "Unity.Mathematics",
+        "Unity.Transforms",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ]
+}

@@ -4,10 +4,13 @@
     "references": [
         "VoxelTear.Core",
         "VoxelTear.ECS",
+        "VoxelTear.Destruction",
+        "VoxelTear.Gameplay",
         "Unity.Burst",
         "Unity.Collections",
         "Unity.Mathematics",
         "Unity.Entities",
+        "Unity.Physics",
         "Unity.Transforms",
         "VoxelTear.Rendering",
         "Unity.InputSystem"

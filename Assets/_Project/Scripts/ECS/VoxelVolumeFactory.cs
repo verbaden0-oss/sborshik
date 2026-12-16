@@ -75,6 +75,10 @@ namespace VoxelTear.ECS
             em.AddComponentData(e, new OvvTightBoundsSizeShaderProp { Value = float4.zero });
             em.AddComponentData(e, new OvvGridOriginShaderProp { Value = new float4(gridOriginOffset, 0f) });
 
+            em.AddBuffer<VoxelChangedBrick>(e);
+            em.AddBuffer<VoxelBrickStress>(e);
+            em.AddComponent<VoxelStressDirty>(e);
+            em.AddComponent<VoxelSplitImpulse>(e);
             em.AddComponent<VoxelGpuDirty>(e);
             em.AddComponent<VoxelIntegrityDirty>(e);
             em.AddComponent<VoxelColliderDirty>(e);
@@ -157,8 +161,10 @@ namespace VoxelTear.ECS
             m_Header.ActiveVoxelCount += m_Delta;
             m_Delta = 0;
             m_Em.SetComponentData(m_Entity, m_Header);
+            m_Em.GetBuffer<VoxelChangedBrick>(m_Entity).Clear(); // пакетная запись обновляет весь OVV
             m_Em.SetComponentEnabled<VoxelGpuDirty>(m_Entity, true);
             m_Em.SetComponentEnabled<VoxelColliderDirty>(m_Entity, true);
+            m_Em.SetComponentEnabled<VoxelStressDirty>(m_Entity, true);
         }
     }
 }

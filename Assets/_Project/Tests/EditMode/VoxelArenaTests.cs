@@ -212,6 +212,29 @@ namespace VoxelTear.Tests.EditMode
         }
 
         [Test]
+        public void Damage_ResetOnlyWhenCellChangesMaterial()
+        {
+            var dims = new int3(1);
+            int offset = m_Arena.AllocateVolume(dims);
+            var a = new int3(1, 2, 3);
+            var b = new int3(1, 3, 3);
+            m_Arena.SetVoxel(offset, dims, a, VoxelMaterialIds.Brick);
+            m_Arena.SetVoxel(offset, dims, b, VoxelMaterialIds.Brick);
+            int h = (int)m_Arena.GetBrickHandle(offset, dims, int3.zero);
+            ref var damage = ref m_Arena.GetOrCreateDamage(h);
+            damage.Set(VoxelBitMath.BitIndex(a), 91);
+            damage.Set(VoxelBitMath.BitIndex(b), 57);
+            m_Arena.SetVoxel(offset, dims, a, VoxelMaterialIds.Brick);
+            Assert.AreEqual(91, damage.Get(VoxelBitMath.BitIndex(a)));
+            m_Arena.SetVoxel(offset, dims, a, VoxelMaterialIds.Glass);
+            Assert.AreEqual(0, damage.Get(VoxelBitMath.BitIndex(a)));
+            damage.Set(VoxelBitMath.BitIndex(a), 12);
+            m_Arena.SetVoxel(offset, dims, a, VoxelMaterialIds.Air);
+            Assert.AreEqual(0, damage.Get(VoxelBitMath.BitIndex(a)));
+            Assert.AreEqual(57, damage.Get(VoxelBitMath.BitIndex(b)));
+        }
+
+        [Test]
         public void Damage_IsLazyAndFreedWithBrick()
         {
             int h = m_Arena.AllocateBrick();

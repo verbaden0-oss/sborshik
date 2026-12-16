@@ -4,6 +4,9 @@
     "references": [
         "VoxelTear.Core",
         "VoxelTear.ECS",
+        "VoxelTear.Destruction",
+        "VoxelTear.Rendering",
+        "Unity.Entities.Graphics",
         "Unity.Burst",
         "Unity.Collections",
         "Unity.Mathematics",

@@ -6,6 +6,9 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
+    path: Assets/_Project/Scenes/Workshop.unity
+    guid: 03df1d14224247c19c9a0823a483dcc5
+  - enabled: 1
     path: Assets/_Project/Scenes/DemolitionSandbox.unity
     guid: 644361076ae582e4ebe2e915929eb14a
   - enabled: 1

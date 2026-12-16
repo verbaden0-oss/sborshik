@@ -14,14 +14,14 @@ namespace VoxelTear.Rendering
     /// Собирает объёмы с включённым VoxelGpuDirty, копирует их слоты макро-сетки и непустые брики
     /// в staging-буферы (Burst) и раскладывает в глобальные GPU-пулы через ScatterDirtyBricks.compute.
     ///
-    /// M2: объём загружается целиком (все слоты + все непустые брики). Пообриковый dirty-трекинг
-    /// (только изменённые брики) добавится вместе с карвингом в M4.
+    /// Карвинг передаёт только изменённые слоты. После роста пула или полной записи — весь объём.
     /// </summary>
     [UpdateInGroup(typeof(PresentationSystemGroup))]
     [WorldSystemFilter(WorldSystemFilterFlags.Default)]
     public partial class VoxelGpuUploadSystem : SystemBase
     {
         VoxelGpuPoolManager m_Pools;
+        BlobAssetReference<VoxelMaterialTableBlob> m_Palette;
         EntityQuery m_DirtyQuery;
         EntityQuery m_AllVolumesQuery;
         bool m_WarnedMissingSettings;
@@ -50,19 +50,51 @@ namespace VoxelTear.Rendering
             EntityManager.CompleteAllTrackedJobs();
             var arena = SystemAPI.GetSingleton<VoxelArenaSingleton>().Arena;
 
-            if (!m_Pools.PaletteUploaded && SystemAPI.TryGetSingleton(out VoxelMaterialTable table) && table.Table.IsCreated)
+            if (SystemAPI.TryGetSingleton(out VoxelMaterialTable table) && table.Table.IsCreated &&
+                (!m_Pools.PaletteUploaded || m_Palette != table.Table))
+            {
                 UploadPalette(table);
+                m_Palette = table.Table;
+            }
 
             bool poolsRecreated = m_Pools.EnsureCapacity(arena.MacroLength, arena.BrickPoolLength);
             var query = poolsRecreated ? m_AllVolumesQuery : m_DirtyQuery;
             if (query.IsEmpty)
+            {
+                m_Pools.ResetFrameCounters();
                 return;
+            }
 
             using var entities = query.ToEntityArray(Allocator.TempJob);
             using var headers = query.ToComponentDataArray<VoxelVolumeHeader>(Allocator.TempJob);
-            var volumes = new NativeArray<int2>(headers.Length, Allocator.TempJob);
+            using var ratios = new NativeHashMap<int, float>(64, Allocator.Temp);
+            using var volumes = new NativeList<int2>(headers.Length, Allocator.TempJob);
             for (int i = 0; i < headers.Length; i++)
-                volumes[i] = new int2(headers[i].ArenaMacroOffset, headers[i].MacroCapacity);
+            {
+                if (EntityManager.HasBuffer<VoxelBrickStress>(entities[i]))
+                {
+                    var stress = EntityManager.GetBuffer<VoxelBrickStress>(entities[i], true);
+                    for (int k = 0; k < stress.Length; k++)
+                    {
+                        var entry = stress[k];
+                        if ((uint)(entry.MacroSlot - headers[i].ArenaMacroOffset) >= (uint)headers[i].MacroCapacity) continue;
+                        uint h = arena.GetMacroSlot(entry.MacroSlot);
+                        if (h != VoxelArena.EmptyHandle)
+                            ratios.TryAdd((int)h, entry.Ratio);
+                    }
+                }
+                if (!poolsRecreated && EntityManager.HasBuffer<VoxelChangedBrick>(entities[i]))
+                {
+                    var changes = EntityManager.GetBuffer<VoxelChangedBrick>(entities[i], true);
+                    if (!changes.IsEmpty)
+                    {
+                        for (int j = 0; j < changes.Length; j++)
+                            volumes.Add(new int2(changes[j].MacroSlot, 1));
+                        continue;
+                    }
+                }
+                volumes.Add(new int2(headers[i].ArenaMacroOffset, headers[i].MacroCapacity));
+            }
 
             var macroUpdates = new NativeList<uint2>(1024, Allocator.TempJob);
             var brickHeaders = new NativeList<BrickUploadHeader>(256, Allocator.TempJob);
@@ -72,23 +104,63 @@ namespace VoxelTear.Rendering
             new GatherVolumesJob
             {
                 Arena = arena,
-                Volumes = volumes,
+                Volumes = volumes.AsArray(),
                 MacroUpdates = macroUpdates,
                 BrickHeaders = brickHeaders,
                 StagingOccupancy = stagingOcc,
                 StagingMaterials = stagingMat,
             }.Run();
 
-            m_Pools.Upload(macroUpdates.AsArray(), brickHeaders.AsArray(), stagingOcc.AsArray(), stagingMat.AsArray());
+            if (!ratios.IsEmpty)
+                for (int i = 0; i < brickHeaders.Length; i++)
+                {
+                    var header = brickHeaders[i];
+                    if (!ratios.TryGetValue((int)header.DstBrickIndex, out float ratio)) continue;
+                    header.Stress = ratio;
+                    brickHeaders[i] = header;
+                }
+            using var damage = new NativeArray<uint>(brickHeaders.Length * VoxelGpuPoolManager.DamageWordsPerBrick,
+                Allocator.TempJob, NativeArrayOptions.ClearMemory);
+            new PackDamageJob { Arena = arena, Bricks = brickHeaders.AsArray(), Packed = damage }.Run();
+            m_Pools.Upload(macroUpdates.AsArray(), brickHeaders.AsArray(), stagingOcc.AsArray(), stagingMat.AsArray(), damage);
 
-            volumes.Dispose();
             macroUpdates.Dispose();
             brickHeaders.Dispose();
             stagingOcc.Dispose();
             stagingMat.Dispose();
 
             for (int i = 0; i < entities.Length; i++)
+            {
+                if (EntityManager.HasBuffer<VoxelChangedBrick>(entities[i]))
+                    EntityManager.GetBuffer<VoxelChangedBrick>(entities[i]).Clear();
                 EntityManager.SetComponentEnabled<VoxelGpuDirty>(entities[i], false);
+            }
+        }
+
+        // Визуальный скол: по 4 бита на ячейку, урон в арене остаётся 8-битным.
+        [BurstCompile]
+        internal struct PackDamageJob : IJob
+        {
+            public VoxelArena Arena;
+            [ReadOnly] public NativeArray<BrickUploadHeader> Bricks;
+            public NativeArray<uint> Packed;
+
+            public void Execute()
+            {
+                for (int i = 0; i < Bricks.Length; i++)
+                {
+                    int handle = (int)Bricks[i].DstBrickIndex;
+                    if (!Arena.HasDamage(handle)) continue;
+                    ref var source = ref Arena.GetOrCreateDamage(handle);
+                    for (int word = 0; word < VoxelGpuPoolManager.DamageWordsPerBrick; word++)
+                    {
+                        uint value = 0;
+                        for (int j = 0; j < 8; j++)
+                            value |= (uint)(source.Get(word * 8 + j) >> 4) << (j * 4);
+                        Packed[i * VoxelGpuPoolManager.DamageWordsPerBrick + word] = value;
+                    }
+                }
+            }
         }
 
         bool EnsurePools()

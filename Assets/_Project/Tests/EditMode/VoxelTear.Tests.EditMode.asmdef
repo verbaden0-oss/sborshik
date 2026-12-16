@@ -3,7 +3,10 @@
     "rootNamespace": "VoxelTear.Tests.EditMode",
     "references": [
         "VoxelTear.Core",
+        "VoxelTear.Sandbox",
         "VoxelTear.ECS",
+        "VoxelTear.Destruction",
+        "VoxelTear.Gameplay",
         "VoxelTear.Editor",
         "Unity.Burst",
         "Unity.Collections",
