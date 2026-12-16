@@ -62,6 +62,12 @@ namespace VoxelTear.Sandbox
 
         public StoreLoad<T> Load() => Inspect(out _, out _);
 
+        internal bool BackupMatches(Func<T, bool> predicate)
+        {
+            var backup = Read(m_Path + ".bak");
+            return backup.Status == StoreStatus.Loaded && predicate(backup.Value);
+        }
+
         public StoreWrite<T> Apply(Func<StoreLoad<T>, SaveChange<T>> change)
         {
             T previous = default;

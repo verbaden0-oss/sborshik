@@ -30,6 +30,9 @@ namespace VoxelTear.VoxImport
         const int MaxLogicalCells = 32 * 1024 * 1024;
         const float AutoAnchorY = 0.15f;
 
+        // The build gate creates an isolated world and needs geometry/colliders but no renderer or GPU.
+        public bool AddRenderData { get; set; } = true;
+
         EntityQuery m_Pending;
         EntityQuery m_Unloaded;
         EntityQuery m_OwnedVolumes;
@@ -147,9 +150,15 @@ namespace VoxelTear.VoxImport
                 return false;
             }
 
-            if (!Preflight(ref blob, baked.DefaultAnchor, arena.MacroLength, out error) ||
-                !TryPreparePalette(ref blob.Materials, out byte[] materialIds, out error))
+            if (baked.CanonicalMaterial >= VoxelMaterialIds.BaseCount ||
+                (baked.StaticTerrain && (baked.DefaultAnchor != VoxAnchorMode.Anchored || baked.AllowSplitting || baked.NoCollider)))
+            {
+                error = "conflicting authored canonical material or terrain flags";
                 return false;
+            }
+            if (!Preflight(ref blob, baked.DefaultAnchor, arena.MacroLength, out error)) return false;
+            byte[] materialIds = null;
+            if (baked.CanonicalMaterial == 0 && !TryPreparePalette(ref blob.Materials, out materialIds, out error)) return false;
 
             var em = EntityManager;
             float size = baked.VoxelSize * scale;
@@ -161,6 +170,9 @@ namespace VoxelTear.VoxImport
                 float3 partPosition = position + math.rotate(rotation, (float3)part.Translation * size);
                 quaternion partRotation = math.mul(rotation, part.Rotation);
                 var flags = baked.AllowSplitting ? VoxelVolumeFlags.AllowSplitting : VoxelVolumeFlags.None;
+                if (baked.NoCollider) flags |= VoxelVolumeFlags.NoCollider;
+                if (baked.PreciseCollider) flags |= VoxelVolumeFlags.PreciseCollider;
+                if (baked.StaticTerrain) flags |= VoxelVolumeFlags.IsStaticTerrain;
                 VoxAnchorMode mode = part.Anchor == VoxAnchorMode.Automatic ? baked.DefaultAnchor : part.Anchor;
                 if (mode == VoxAnchorMode.Anchored || (mode == VoxAnchorMode.Automatic &&
                         ShouldAnchor(part, model, size, gridOrigin, partPosition, partRotation)))
@@ -184,11 +196,12 @@ namespace VoxelTear.VoxImport
                     var cell = blob.Cells[v];
                     var c = cell.Position;
                     int x = part.MirrorX ? model.Size.x - 1 - c.x : c.x;
-                    byte material = materialIds[VoxBakeData.MaterialIndex(part.MaterialPreset, cell.PaletteIndex)];
+                    byte material = baked.CanonicalMaterial != 0 ? baked.CanonicalMaterial :
+                        materialIds[VoxBakeData.MaterialIndex(part.MaterialPreset, cell.PaletteIndex)];
                     writer.Set(new int3(x, c.y - bottom, c.z), material);
                 }
                 writer.End();
-                VoxelRenderResources.AddRenderComponents(em, volume);
+                if (AddRenderData) VoxelRenderResources.AddRenderComponents(em, volume);
             }
             error = "";
             return true;

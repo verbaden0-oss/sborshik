@@ -19,8 +19,6 @@ namespace VoxelTear.Sandbox
     /// </summary>
     public sealed class ProceduralSandboxGenerator : MonoBehaviour
     {
-        enum Zone : byte { Ground, Cottage, Tower, Shed, Bridge, Panel, Crate }
-        const VoxelVolumeFlags Structure = VoxelVolumeFlags.IsAnchored | VoxelVolumeFlags.AllowSplitting;
         public int Spawned { get; private set; }
         public float SpawnMilliseconds { get; private set; }
         public Entity House { get; private set; }
@@ -35,7 +33,7 @@ namespace VoxelTear.Sandbox
         public enum Station : byte { All, Samples, House, Tower, Bridge }
         public Entity Sample { get; private set; }
         public Entity Floor { get; private set; }
-        public static readonly float3 StartPosition = new float3(0, 1.05f, -12.05f);
+        public static float3 StartPosition => WorkshopContent.Free.Starts[0].Position;
 
         public static ProceduralSandboxGenerator StartRange(Camera camera, InputActionAsset controls)
         {
@@ -81,7 +79,7 @@ namespace VoxelTear.Sandbox
             var owner = em.GetComponentData<SandboxOwner>(focus);
             if (owner.Id != m_Id || owner.SampleId == 0 || owner.SampleId > 5) return false;
             int variant = owner.SampleId - 1;
-            Controller.Recenter(StartPosition + new float3((variant - 2) * 3.5f, 0, 0));
+            Controller.Recenter(WorkshopContent.SampleStart(variant));
             Clear(Station.Samples, owner.SampleId);
             m_NewVolumes.Clear();
             Spawned = 0;
@@ -91,9 +89,8 @@ namespace VoxelTear.Sandbox
 
         void SpawnPanel(int variant)
         {
-            var panel = Spawn(Station.Samples, Zone.Panel, new int3(30, 30, 4),
-                new float3(-8.5f + 3.5f * variant, 0, -10), Structure | VoxelVolumeFlags.PreciseCollider, variant);
-            if (variant == 2) Sample = panel;
+            foreach (var spec in WorkshopContent.Free.Volumes)
+                if (spec.Recipe == WorkshopRecipe.Panel && spec.Variant == variant) { Spawn(spec); return; }
         }
 
         void Build(Station target)
@@ -101,52 +98,41 @@ namespace VoxelTear.Sandbox
             var start = Time.realtimeSinceStartupAsDouble;
             m_NewVolumes.Clear();
             Spawned = 0;
-            if (target == Station.All)
-                Floor = Spawn(Station.All, Zone.Ground, new int3(400, 2, 400), new float3(-20, -0.2f, -20),
-                    VoxelVolumeFlags.IsStaticTerrain | VoxelVolumeFlags.IsAnchored);
-            if (target == Station.All || target == Station.House)
-            {
-                House = Spawn(Station.House, Zone.Cottage, new int3(120, 70, 100), new float3(-16, 0, 2), Structure | VoxelVolumeFlags.PreciseCollider);
-                for (int i = 0; i < 3; i++)
-                    Spawn(Station.House, Zone.Crate, new int3(6), new float3(-14 + i * 1.1f, 0.305f, 5), VoxelVolumeFlags.AllowSplitting);
-            }
-            if (target == Station.All || target == Station.Tower)
-            {
-                Tower = Spawn(Station.Tower, Zone.Tower, new int3(50, 120, 50), new float3(4, 0, 6), Structure);
-                Spawn(Station.Tower, Zone.Shed, new int3(50, 35, 50), new float3(9.3f, 0, 6), Structure);
-            }
-            if (target == Station.All || target == Station.Bridge)
-                Arch = Spawn(Station.Bridge, Zone.Bridge, new int3(140, 50, 40), new float3(-17, 0, -6), Structure);
-
-            if (target == Station.All || target == Station.Samples)
-            {
-                for (int i = 0; i < 5; i++) SpawnPanel(i);
-                Spawn(Station.Samples, Zone.Crate, new int3(6), new float3(1.1f, 0.005f, -11.3f), VoxelVolumeFlags.AllowSplitting);
-            }
+            foreach (var spec in WorkshopContent.Free.Volumes)
+                if (target == Station.All || spec.Station == target) Spawn(spec);
             SpawnMilliseconds = (float)(1000 * (Time.realtimeSinceStartupAsDouble - start));
         }
 
-        Entity Spawn(Station station, Zone zone, int3 dims, float3 pos, VoxelVolumeFlags flags, int variant = 0)
+        void Spawn(WorkshopVolumeSpec spec)
         {
             var em = m_World.EntityManager;
-            var e = VoxelVolumeFactory.CreateVolume(em, dims, VoxelVolumeFactory.DefaultVoxelSize, flags,
-                pos, quaternion.identity, float3.zero);
-            em.AddComponentData(e, new SandboxOwner
+            var entity = WorkshopVolumeBuilder.Spawn(em, spec);
+            em.AddComponentData(entity, new SandboxOwner
             {
-                Id = m_Id, Station = (byte)station, SampleId = zone == Zone.Panel ? (byte)(variant + 1) : (byte)0
+                Id = m_Id, Station = (byte)spec.Station,
+                SampleId = spec.Recipe == WorkshopRecipe.Panel ? (byte)(spec.Variant + 1) : (byte)0
             });
+            switch (spec.Recipe)
+            {
+                case WorkshopRecipe.RangeGround: Floor = entity; break;
+                case WorkshopRecipe.Cottage: House = entity; break;
+                case WorkshopRecipe.Tower: Tower = entity; break;
+                case WorkshopRecipe.Bridge: Arch = entity; break;
+                case WorkshopRecipe.Panel when spec.Variant == 2: Sample = entity; break;
+            }
+            VoxelRenderResources.AddRenderComponents(em, entity);
+            m_NewVolumes.Add(entity);
+            Spawned++;
+        }
+
+        internal static void Populate(EntityManager em, Entity e, WorkshopRecipe recipe, int variant)
+        {
             var h = em.GetComponentData<VoxelVolumeHeader>(e);
             using var count = new NativeReference<int>(Allocator.TempJob);
-            new Generate
-            {
-                Arena = VoxelVolumeFactory.GetArena(em), Header = h, Type = zone, Variant = variant, Count = count
-            }.Run();
+            new Generate { Arena = VoxelVolumeFactory.GetArena(em), Header = h, Type = recipe, Variant = variant, Count = count }.Run();
             h.ActiveVoxelCount = count.Value;
+            if (h.ActiveVoxelCount > 0) h.AdvanceShapeRevision();
             em.SetComponentData(e, h);
-            VoxelRenderResources.AddRenderComponents(em, e);
-            m_NewVolumes.Add(e);
-            Spawned++;
-            return e;
         }
 
         void OnDestroy() => Clear(Station.All);
@@ -185,7 +171,7 @@ namespace VoxelTear.Sandbox
             public VoxelArena Arena;
             public VoxelVolumeHeader Header;
             public NativeReference<int> Count;
-            public Zone Type;
+            public WorkshopRecipe Type;
             public int Variant;
             int m_Count;
 
@@ -193,20 +179,20 @@ namespace VoxelTear.Sandbox
             {
                 switch (Type)
                 {
-                    case Zone.Ground:
+                    case WorkshopRecipe.RangeGround:
                         Box(0, 0, 0, 400, 1, 400, BedrockAnchor);
                         for (int z = 0; z < 400; z += 20)
                         for (int x = 0; x < 400; x += 20)
                             Box(x, 1, z, x + 20, 2, z + 20, x == 180 || z == 180 ? Brick : Concrete);
                         break;
-                    case Zone.Cottage: Cottage(); break;
-                    case Zone.Tower:
+                    case WorkshopRecipe.Cottage: Cottage(); break;
+                    case WorkshopRecipe.Tower:
                         for (int z = 0; z <= 44; z += 44)
                         for (int x = 0; x <= 44; x += 44)
                             Box(x, 0, z, x + 6, 114, z + 6, Concrete);
                         Box(0, 114, 0, 50, 120, 50, Concrete);
                         break;
-                    case Zone.Shed:
+                    case WorkshopRecipe.Shed:
                         for (int x = 0; x < 50; x += 47)
                             Box(x, 0, 0, x + 3, 32, 50, HardWood);
                         Box(0, 0, 47, 50, 32, 50, SoftWood);
@@ -214,7 +200,7 @@ namespace VoxelTear.Sandbox
                         Box(13, 0, 0, 37, 24, 3, Air);
                         Box(0, 32, 0, 50, 35, 50, SoftWood);
                         break;
-                    case Zone.Bridge:
+                    case WorkshopRecipe.Bridge:
                         for (int x = 0; x < 140; x++)
                         {
                             float u = (x + 0.5f - 70f) / 54f;
@@ -225,7 +211,7 @@ namespace VoxelTear.Sandbox
                         Box(0, 45, 37, 140, 50, 40, Brick);
                         Box(68, 39, 0, 72, 45, 40, Concrete);
                         break;
-                    case Zone.Panel:
+                    case WorkshopRecipe.Panel:
                         byte material = Variant == 0 ? Glass : Variant == 1 ? SoftWood : Variant == 2 ? Brick : Concrete;
                         Box(0, 0, 0, 30, 30, 4, material);
                         if (Variant == 4)
@@ -239,7 +225,7 @@ namespace VoxelTear.Sandbox
                             }
                         }
                         break;
-                    case Zone.Crate:
+                    case WorkshopRecipe.Crate:
                         Box(0, 0, 0, 6, 6, 6, SoftWood);
                         Box(1, 1, 1, 5, 5, 5, Air);
                         for (int i = 0; i <= 5; i += 5)
@@ -293,9 +279,10 @@ namespace VoxelTear.Sandbox
 
             void Box(int ax, int ay, int az, int bx, int by, int bz, byte id)
             {
-                for (int z = az; z < bz; z++)
-                for (int x = ax; x < bx; x++)
-                for (int y = ay; y < by; y++)
+                // The authored grid is the allocation boundary, including for malformed editor fixtures.
+                for (int z = math.max(az, 0); z < math.min(bz, Header.VoxelDims.z); z++)
+                for (int x = math.max(ax, 0); x < math.min(bx, Header.VoxelDims.x); x++)
+                for (int y = math.max(ay, 0); y < math.min(by, Header.VoxelDims.y); y++)
                     m_Count += Arena.SetVoxel(Header.ArenaMacroOffset, Header.BrickDims, new int3(x, y, z), id);
             }
         }

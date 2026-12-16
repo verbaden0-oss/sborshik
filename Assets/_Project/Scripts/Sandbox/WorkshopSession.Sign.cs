@@ -18,12 +18,14 @@ namespace VoxelTear.Sandbox
         public bool BeginSign()
         {
             if (State != ScreenState.Menu || Sign != null) return false;
-            NewSign();
-            return true;
+            return NewSign();
         }
 
-        void NewSign()
+        bool NewSign(SignCheckpoint checkpoint = null)
         {
+            m_StagedCheckpoint = null;
+            m_CheckpointRevision = checkpoint?.Revision ?? m_Checkpoints?.Load().Value?.Revision ?? System.Guid.Empty;
+            if (checkpoint != null) m_SignAttempts = Mathf.Max(m_SignAttempts, checkpoint.AttemptId);
             Prepare(ScreenState.SignPlaying);
             Sign?.Dispose();
             PreviewSign = CurrentSign = null;
@@ -31,12 +33,20 @@ namespace VoxelTear.Sandbox
             Player.enabled = true;
             Player.SetHome(SignWorkshop.StartPosition);
             Player.Recenter(SignWorkshop.StartPosition, true);
-            try { Sign = new SignWorkshop(Player, ++m_SignAttempts); }
+            try
+            {
+                if (checkpoint == null) m_SignAttempts = m_SignAttempts == int.MaxValue ? 1 : m_SignAttempts + 1;
+                Sign = new SignWorkshop(Player, m_SignAttempts, checkpoint);
+                return true;
+            }
             catch (System.Exception ex)
             {
                 Sign = null;
-                State = ScreenState.Error;
+                Player.SetHome(ProceduralSandboxGenerator.StartPosition);
+                Player.Recenter(ProceduralSandboxGenerator.StartPosition, true);
+                Prepare(ScreenState.Menu);
                 Debug.LogException(ex);
+                return false;
             }
         }
 
@@ -52,6 +62,7 @@ namespace VoxelTear.Sandbox
 
         void ResumeSign()
         {
+            m_StagedCheckpoint = null;
             Freeze(false);
             State = ScreenState.SignPlaying;
             Player.SetControls(true);
@@ -92,8 +103,7 @@ namespace VoxelTear.Sandbox
         public bool RetrySign()
         {
             if ((State != ScreenState.SignResult && State != ScreenState.SignRestart) || m_PendingSign != null) return false;
-            NewSign();
-            return true;
+            return NewSign();
         }
 
         public bool LeaveSign(bool workshop = false)
@@ -102,6 +112,7 @@ namespace VoxelTear.Sandbox
             Prepare(workshop ? ScreenState.Playing : ScreenState.Menu);
             Sign.Dispose();
             Sign = null;
+            m_StagedCheckpoint = null;
             PreviewSign = CurrentSign = null;
             m_SignNotice = null;
             Player.SetHome(ProceduralSandboxGenerator.StartPosition);
@@ -159,8 +170,13 @@ namespace VoxelTear.Sandbox
                     else if (i == 1) { m_SignNotice = null; State = ScreenState.SignRecovery; }
                     else if (i == 2) State = ScreenState.SignRestart;
                     else if (i == 3) OpenSettings();
-                    else if (i == 4) LeaveSign();
+                    else if (i == 4 && m_Checkpoints != null) OpenCheckpointConfirmation();
+                    else if (i == (m_Checkpoints == null ? 4 : 5)) LeaveSign();
                     else Quit();
+                    break;
+                case ScreenState.SignCheckpoint:
+                    if (i == 0) SaveSignCheckpoint();
+                    else { m_StagedCheckpoint = null; State = ScreenState.SignPaused; }
                     break;
                 case ScreenState.SignRecovery:
                     if (i == 3) { State = ScreenState.SignPaused; break; }
@@ -207,7 +223,11 @@ namespace VoxelTear.Sandbox
         {
             switch (State)
             {
-                case ScreenState.SignPaused: return SignPause[i];
+                case ScreenState.SignPaused:
+                    if (m_Checkpoints == null || i < 4) return SignPause[i];
+                    return i == 4 ? "Сохранить заказ и выйти…" :
+                        i == 5 ? "В меню без нового снимка" : "Выйти из игры без снимка";
+                case ScreenState.SignCheckpoint: return i == 0 ? "Сохранить и вернуться в меню" : "Назад";
                 case ScreenState.SignRecovery:
                     if (i == 3) return "Назад";
                     string action = Sign.Seated(i) ? "уже на столе" : Sign.CanReplace(i) ? "сделать замену" :

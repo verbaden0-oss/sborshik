@@ -17,21 +17,25 @@ namespace VoxelTear.Sandbox
     /// Изолированная площадка. Разбор лотка переносит клетки и сколы один к одному.
     /// Свободное дробление секций отключено: у каждой до конца попытки один носитель.
     /// </summary>
-    public sealed class SignWorkshop : IDisposable
+    public sealed partial class SignWorkshop : IDisposable
     {
-        const float Unit = 0.082f;
-        const VoxelVolumeFlags Fixed = VoxelVolumeFlags.IsAnchored | VoxelVolumeFlags.PreciseCollider;
+        const float Unit = WorkshopContent.FormUnit;
+        const VoxelVolumeFlags Fixed = WorkshopContent.Fixed;
         const VoxelVolumeFlags Mobile = VoxelVolumeFlags.PreciseCollider;
         const byte Relief = HardWood;
-        static readonly int3 TileSize = new int3(SignPattern.Width, SignPattern.Height, 2);
-        static readonly int3 TraySize = new int3((SignPattern.Width + 1) * SignPattern.Count - 1, SignPattern.Height + 1, 3);
-        static readonly float3 Origin = new float3(74, 0, 0);
+        static readonly int3 TileSize = SignCheckpoint.Dimensions(SignCheckpointPart.Section1);
+        static readonly int3 TraySize = SignCheckpoint.Dimensions(SignCheckpointPart.Tray);
+        static readonly float3 Origin = WorkshopContent.SignOrigin;
+        static readonly WorkshopVolumeSpec FrameTray = WorkshopContent.CheckpointVolume(SignCheckpointPart.Tray);
+        static readonly WorkshopVolumeSpec Press = WorkshopContent.Volume(WorkshopContent.Sign, WorkshopContent.SignPressId);
+        static readonly WorkshopVolumeSpec WideLatch = WorkshopContent.CheckpointVolume(SignCheckpointPart.GateLatch);
 
-        public static float3 StartPosition => Origin + new float3(0, 1.05f, 2.13f);
-        public float3 StoragePoint => Origin + new float3(0, 0.905f + TraySize.y * Unit * 0.5f, 4.45f);
-        public float3 TrayDockPoint => Origin + new float3(0, 0.905f + TraySize.y * Unit * 0.5f, -4.45f);
+        public static float3 StartPosition => WorkshopContent.Sign.Starts[0].Position;
+        public float3 StoragePoint => FrameTray.Position;
+        public float3 TrayDockPoint => Press.Position + new float3(Press.Cells.x * .5f, Press.Cells.y, Press.Cells.z * .5f) *
+            Press.Unit + new float3(0, .005f + TraySize.y * Unit * .5f, 0);
         public float3 TablePoint => TrayDockPoint;
-        public float3 WidePoint => Origin + new float3(-6.05f, 1.50f, 0.47f);
+        public float3 WidePoint => WideLatch.Position;
         public float3 ShortPoint => Origin + new float3(0, 1.68f, 0.3f);
         public Entity Tray { get; private set; }
         public Entity Cover { get; private set; }
@@ -54,99 +58,47 @@ namespace VoxelTear.Sandbox
         public int SeatedCount => (Seated(0) ? 1 : 0) + (Seated(1) ? 1 : 0) + (Seated(2) ? 1 : 0);
         public Entity SectionEntity(int slot) => ValidSlot(slot) ? (m_Separated ? m_Sections[slot] : Tray) : Entity.Null;
         public int3 SectionOrigin(int slot) => m_Separated ? int3.zero : Offset(slot);
-        static int3 Offset(int slot) => new int3(slot * (SignPattern.Width + 1), 1, 0);
+        static int3 Offset(int slot) => WorkshopVolumeBuilder.Offset(slot);
         static float3 OffsetMeters(int slot) => ((float3)Offset(slot) + ((float3)TileSize - TraySize) * 0.5f) * Unit;
         public float3 DockPoint(int slot) => TrayDockPoint + OffsetMeters(slot);
 
-        internal SignWorkshop(FpsPlayerController player, int attemptId)
+        internal SignWorkshop(FpsPlayerController player, int attemptId, SignCheckpoint checkpoint = null)
         {
             m_Player = player;
             m_World = player.Simulation;
             m_PlayerEntity = player.Player;
-            AttemptId = attemptId;
-            AttemptKey = Guid.NewGuid();
-            try { Spawn(); }
+            AttemptId = checkpoint?.AttemptId ?? attemptId;
+            AttemptKey = checkpoint?.AttemptKey ?? Guid.NewGuid();
+            try { if (checkpoint == null) Spawn(); else Restore(checkpoint); }
             catch { Dispose(); throw; }
         }
 
         void Spawn()
         {
             BuildRoom();
-            Tray = New(TraySize, Unit, Fixed, StoragePoint, quaternion.identity, true);
+            Tray = Add(WorkshopContent.CheckpointVolume(SignCheckpointPart.Tray));
             EM.AddComponent<UprightCarry>(Tray);
-            var writer = VoxelVolumeFactory.BeginWrite(EM, Tray);
-            writer.FillBox(int3.zero, new int3(TraySize.x, 1, TraySize.z), SoftWood);
-            for (int slot = 0; slot < SignPattern.Count; slot++) FillTile(ref writer, slot, Offset(slot), false);
-            writer.End();
-            Cover = New(new int3(TraySize.x, 3, 2), Unit, Fixed | VoxelVolumeFlags.NoCollider,
-                StoragePoint + new float3(0, 0.31f, -0.185f), quaternion.identity, true);
-            writer = VoxelVolumeFactory.BeginWrite(EM, Cover);
-            for (int i = 0; i < SignPattern.Count; i++)
-            {
-                int x = Offset(i).x + 2;
-                writer.FillBox(new int3(x, 0, 0), new int3(x + 3, 3, 2), SoftWood);
-            }
-            writer.End();
+            Cover = Add(WorkshopContent.CheckpointVolume(SignCheckpointPart.Cover));
         }
 
         void BuildRoom()
         {
-            var floor = New(new int3(180, 2, 180), 0.10f, Fixed | VoxelVolumeFlags.IsStaticTerrain,
-                Origin + new float3(-9, -0.2f, -9), quaternion.identity, false);
-            var grid = VoxelVolumeFactory.BeginWrite(EM, floor);
-            grid.FillBox(int3.zero, grid.VoxelDims, BedrockAnchor);
-            // Дорожки без выступов: светлая к створке, кирпичная к галерее.
-            grid.FillBox(new int3(20, 1, 30), new int3(38, 2, 145), Concrete);
-            grid.FillBox(new int3(87, 1, 35), new int3(93, 2, 143), Brick);
-            grid.FillBox(new int3(35, 1, 48), new int3(108, 2, 55), Concrete);
-            grid.End();
-
-            Box(-9, 0, -9, 3, 31, 180, BedrockAnchor);
-            Box(8.7f, 0, -9, 3, 31, 180, BedrockAnchor);
-            Box(-8.7f, 0, 8.7f, 174, 31, 3, BedrockAnchor);
-            Box(-8.7f, 0, -9, 174, 31, 3, BedrockAnchor);
-            Box(-8.7f, 0, -0.2f, 10, 29, 5, Concrete);
-            Box(-4.4f, 0, -0.2f, 38, 29, 5, Concrete);
-            Box(0.6f, 0, -0.2f, 81, 29, 5, Concrete);
-            Box(-0.6f, 2.2f, -0.2f, 12, 7, 5, HardWood);
-            Box(-1.8f, 0, -4.95f, 36, 9, 10, HardWood);
-            Box(-1.3f, 0, 4.05f, 26, 9, 8, HardWood);
-            Box(-1.3f, 0.9f, 4.76f, 26, 2, 2, BedrockAnchor);
-            Box(1.6f, 0, 6.4f, 24, 9, 8, HardWood);
-            m_GateBody = Box(-7.7f, 0, 0.02f, 33, 18, 3, HardWood);
-            WideGate = New(new int3(3, 4, 2), 0.1f, Fixed | VoxelVolumeFlags.NoCollider, WidePoint, quaternion.identity, true);
-            var latch = VoxelVolumeFactory.BeginWrite(EM, WideGate);
-            latch.FillBox(int3.zero, latch.VoxelDims, SoftWood);
-            latch.End();
+            foreach (var spec in WorkshopContent.Sign.Volumes)
+            {
+                if (spec.Prototype || spec.Recipe == WorkshopRecipe.Tray || spec.Recipe == WorkshopRecipe.Cover) continue;
+                var e = Add(spec);
+                if (spec.Id == WorkshopContent.SignGateId) m_GateBody = e;
+                else if (spec.Id == WorkshopContent.SignLatchId) WideGate = e;
+            }
         }
 
-        Entity Box(float x, float y, float z, int sx, int sy, int sz, byte material)
-        {
-            var e = New(new int3(sx, sy, sz), 0.10f, Fixed | VoxelVolumeFlags.IsStaticTerrain,
-                Origin + new float3(x, y, z), quaternion.identity, false);
-            var writer = VoxelVolumeFactory.BeginWrite(EM, e);
-            writer.FillBox(int3.zero, writer.VoxelDims, material);
-            writer.End();
-            return e;
-        }
-
-        Entity New(int3 size, float unit, VoxelVolumeFlags flags, float3 p, quaternion q, bool centered)
+        Entity Add(WorkshopVolumeSpec spec, bool populate = true)
         {
             var em = EM;
-            Entity e = centered ? VoxelVolumeFactory.CreateCenteredVolume(em, size, unit, flags, p, q) :
-                VoxelVolumeFactory.CreateVolume(em, size, unit, flags, p, q, float3.zero);
+            var e = WorkshopVolumeBuilder.Spawn(em, spec, populate);
             m_Owned.Add(e);
             VoxelRenderResources.AddRenderComponents(em, e);
             return e;
-        }
-
-        static void FillTile(ref VoxelVolumeWriter writer, int slot, int3 at, bool replacement)
-        {
-            writer.FillBox(at + new int3(0, 0, 1), at + TileSize, replacement ? Concrete : SoftWood);
-            for (int y = 0; y < SignPattern.Height; y++)
-            for (int x = 0; x < SignPattern.Width; x++)
-                if (SignPattern.IsMarked(slot, x, y) && (!replacement || (x + y) % 3 == 0))
-                    writer.Set(at + new int3(x, y, 0), replacement ? Brick : Relief);
         }
 
         bool Active(Entity e) => Cells(e) > 0;
@@ -239,7 +191,10 @@ namespace VoxelTear.Sandbox
             var arena = VoxelVolumeFactory.GetArena(em);
             for (int slot = 0; slot < SignPattern.Count; slot++)
             {
-                var body = New(TileSize, Unit, Mobile, oldPose.TransformPoint(OffsetMeters(slot)), oldPose.Rotation, true);
+                var spec = WorkshopContent.CheckpointVolume(SignCheckpoint.Section(slot));
+                spec.Position = oldPose.TransformPoint(OffsetMeters(slot));
+                spec.Rotation = oldPose.Rotation;
+                var body = Add(spec, populate: false);
                 em.AddComponent<UprightCarry>(body);
                 var writer = VoxelVolumeFactory.BeginWrite(em, body);
                 var dest = em.GetComponentData<VoxelVolumeHeader>(body);
@@ -350,11 +305,10 @@ namespace VoxelTear.Sandbox
             m_Separated = true;
             Entity old = m_Sections[slot];
             if (old != Entity.Null) { DropHands(old); Destroy(old); }
-            var body = New(TileSize, Unit, Mobile, point, quaternion.identity, true);
+            var spec = WorkshopContent.Replacement(slot);
+            spec.Position = point;
+            var body = Add(spec);
             EM.AddComponent<UprightCarry>(body);
-            var writer = VoxelVolumeFactory.BeginWrite(EM, body);
-            FillTile(ref writer, slot, int3.zero, true);
-            writer.End();
             m_Sections[slot] = body;
             m_Replacements |= (byte)(1 << slot);
             m_Seated &= (byte)~(1 << slot);
@@ -364,7 +318,7 @@ namespace VoxelTear.Sandbox
         bool TryReturnPoint(int slot, Entity moving, out float3 p, bool forceLoose = false)
         {
             bool loose = m_Separated || forceLoose;
-            p = loose ? Origin + new float3(1.97f + 0.72f * slot, 0.905f + TileSize.y * Unit * 0.5f, 6.72f) : StoragePoint;
+            p = loose ? Shelf(slot) : StoragePoint;
             if (!Occupied(p, moving, loose ? 0.57f : 1.33f)) return true;
             p = Origin + new float3(2.2f + 0.72f * slot, 0.006f + (loose ? TileSize.y : TraySize.y) * Unit * 0.5f, 3.8f);
             return !Occupied(p, moving, loose ? 0.57f : 1.33f);
@@ -384,9 +338,9 @@ namespace VoxelTear.Sandbox
         internal void ReturnPlayer()
         {
             float3 p = StartPosition;
-            for (int j = 0; j <= SignPattern.Count; j++)
+            foreach (var landing in WorkshopContent.Sign.Starts)
             {
-                p = StartPosition + new float3(j * 1.35f, 0, 0);
+                p = landing.Position;
                 bool blocked = false;
                 for (int i = 0; i < SignPattern.Count; i++)
                 {
@@ -420,17 +374,7 @@ namespace VoxelTear.Sandbox
             if (em.HasComponent<PhysicsVelocity>(e)) em.SetComponentData(e, default(PhysicsVelocity));
         }
 
-        void SetAnchored(Entity e, bool anchored)
-        {
-            var em = EM;
-            if (!em.HasComponent<VoxelVolumeHeader>(e)) return;
-            var h = em.GetComponentData<VoxelVolumeHeader>(e);
-            var flags = anchored ? (h.Flags | VoxelVolumeFlags.IsAnchored) : (h.Flags & ~VoxelVolumeFlags.IsAnchored);
-            if (flags == h.Flags) return;
-            h.Flags = flags;
-            em.SetComponentData(e, h);
-            em.SetComponentEnabled<VoxelColliderDirty>(e, true);
-        }
+        void SetAnchored(Entity e, bool anchored) => VoxelVolumeFactory.SetAnchored(EM, e, anchored);
 
         void Destroy(Entity e)
         {

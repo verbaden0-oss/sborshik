@@ -359,7 +359,11 @@ namespace VoxelTear.Core
         /// Записывает материал вокселя (0 = воздух). Пустой брик выделяется по требованию,
         /// опустевший брик освобождается. Возвращает изменение числа твёрдых вокселей (-1, 0, +1).
         /// </summary>
-        public int SetVoxel(int macroOffset, int3 brickDims, int3 voxel, byte material)
+        public int SetVoxel(int macroOffset, int3 brickDims, int3 voxel, byte material) =>
+            SetVoxel(macroOffset, brickDims, voxel, material, out _);
+
+        /// <summary>Отдельно сообщает о смене материала: число ячеек при этом может не измениться.</summary>
+        public int SetVoxel(int macroOffset, int3 brickDims, int3 voxel, byte material, out bool changed)
         {
             int3 brick = VoxelBitMath.BrickCoord(voxel);
             CheckBrickInBounds(brick, brickDims);
@@ -370,19 +374,18 @@ namespace VoxelTear.Core
             int3 local = VoxelBitMath.LocalCoord(voxel);
             int bit = VoxelBitMath.BitIndex(local);
 
+            bool wasSolid = h != EmptyHandle && d.Occupancy.ElementAt((int)h).GetBit(local);
+            changed = wasSolid != (material != 0) ||
+                (wasSolid && d.Materials.ElementAt((int)h).Get(bit) != material);
+            if (!changed) return 0;
+
             // Урон принадлежит конкретному материалу ячейки, не месту в брике.
-            if (h != EmptyHandle && HasDamage((int)h) && d.Materials.ElementAt((int)h).Get(bit) != material)
+            if (h != EmptyHandle && HasDamage((int)h))
                 d.Damages.ElementAt((int)d.BrickDamageIndex[(int)h]).Set(bit, 0);
 
             if (material == 0)
             {
-                if (h == EmptyHandle)
-                    return 0;
-
                 ref var occ = ref d.Occupancy.ElementAt((int)h);
-                if (!occ.GetBit(local))
-                    return 0;
-
                 occ.SetBit(local, false);
                 d.Materials.ElementAt((int)h).Set(bit, 0);
 
@@ -401,7 +404,6 @@ namespace VoxelTear.Core
             }
 
             ref var occupancy = ref d.Occupancy.ElementAt((int)h);
-            bool wasSolid = occupancy.GetBit(local);
             occupancy.SetBit(local, true);
             d.Materials.ElementAt((int)h).Set(bit, material);
             return wasSolid ? 0 : 1;

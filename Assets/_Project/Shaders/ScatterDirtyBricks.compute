@@ -1,9 +1,10 @@
 // Точечная загрузка изменённых данных вокселей в глобальные GPU-пулы (Docs/02, §3).
-// Два ядра вместо одного общего формата: слоты макро-сетки и брики загружаются раздельно,
+// Слоты макро-сетки, брики и нагрузка загружаются раздельно,
 // поэтому пустые слоты не тянут за собой 576 байт staging-данных.
 
 #pragma kernel ScatterMacroSlots
 #pragma kernel ScatterBricks
+#pragma kernel ScatterStress
 
 #define EMPTY_HANDLE 0xFFFFFFFFu
 
@@ -24,15 +25,7 @@ void ScatterMacroSlots(uint3 id : SV_DispatchThreadID)
 
 // ---------------------------------------------------------------- Брики
 
-struct BrickUpload
-{
-    uint  dstBrickIndex;
-    float stress;
-    uint  pad0;
-    uint  pad1;
-};
-
-StructuredBuffer<BrickUpload> _BrickHeaders;
+StructuredBuffer<uint>        _BrickHeaders;      // destination brick handle
 StructuredBuffer<uint2>       _StagingOccupancy;   // 8 x uint2 на брик
 StructuredBuffer<uint>        _StagingMaterials;   // 128 x uint на брик
 uint                          _BrickUploadCount;
@@ -40,7 +33,6 @@ uint                          _BrickUploadBase;    // смещение пачк�
 
 RWStructuredBuffer<uint2> _GlobalBrickOccupancyBuffer;
 RWStructuredBuffer<uint>  _GlobalBrickMaterialBuffer;
-RWStructuredBuffer<float> _GlobalBrickStressBuffer;
 StructuredBuffer<uint>    _StagingDamage;
 RWStructuredBuffer<uint>  _GlobalBrickDamageBuffer;
 
@@ -52,15 +44,11 @@ void ScatterBricks(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
     if (src >= _BrickUploadCount)
         return;
 
-    BrickUpload hdr = _BrickHeaders[src];
-    if (hdr.dstBrickIndex == EMPTY_HANDLE)
+    uint dst = _BrickHeaders[src];
+    if (dst == EMPTY_HANDLE)
         return;
 
     uint tid = localId.x;
-    uint dst = hdr.dstBrickIndex;
-
-    if (tid == 0)
-        _GlobalBrickStressBuffer[dst] = hdr.stress;
 
     if (tid < 8)
         _GlobalBrickOccupancyBuffer[dst * 8u + tid] = _StagingOccupancy[src * 8u + tid];
@@ -70,4 +58,20 @@ void ScatterBricks(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
     uint dstMat = dst * 128u;
     _GlobalBrickMaterialBuffer[dstMat + tid]       = _StagingMaterials[srcMat + tid];
     _GlobalBrickMaterialBuffer[dstMat + tid + 64u] = _StagingMaterials[srcMat + tid + 64u];
+}
+
+// ---------------------------------------------------------------- Готовая нагрузка (float bits) или NoHeat
+StructuredBuffer<uint2>   _StressUpdates;
+uint                      _StressUpdateCount;
+uint                      _StressUpdateBase;
+RWStructuredBuffer<float> _GlobalBrickStressBuffer;
+
+[numthreads(64, 1, 1)]
+void ScatterStress(uint3 id : SV_DispatchThreadID)
+{
+    uint index = _StressUpdateBase + id.x;
+    if (index >= _StressUpdateCount)
+        return;
+    uint2 change = _StressUpdates[index];
+    _GlobalBrickStressBuffer[change.x] = asfloat(change.y);
 }

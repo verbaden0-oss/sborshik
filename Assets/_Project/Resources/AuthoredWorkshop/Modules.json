@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "modules": [
+    {
+      "id": "kit.floor",
+      "source": "floor",
+      "role": "floor",
+      "material": 7,
+      "unit": 0.1,
+      "anchor": "fixed",
+      "split": false
+    },
+    {
+      "id": "kit.wall",
+      "source": "wall",
+      "role": "wall",
+      "material": 7,
+      "unit": 0.1,
+      "anchor": "fixed",
+      "split": false
+    },
+    {
+      "id": "kit.frame",
+      "source": "frame",
+      "role": "frame",
+      "material": 3,
+      "unit": 0.1,
+      "anchor": "fixed",
+      "split": false
+    },
+    {
+      "id": "kit.window",
+      "source": "window",
+      "role": "target",
+      "material": 1,
+      "unit": 0.1,
+      "anchor": "fixed",
+      "split": false
+    },
+    {
+      "id": "kit.heavy",
+      "source": "heavy",
+      "role": "target",
+      "material": 4,
+      "unit": 0.1,
+      "anchor": "fixed",
+      "split": false
+    },
+    {
+      "id": "kit.crate",
+      "source": "crate",
+      "role": "carry",
+      "material": 2,
+      "unit": 0.1,
+      "anchor": "loose",
+      "split": true
+    },
+    {
+      "id": "kit.marker",
+      "source": "marker",
+      "role": "marker",
+      "material": 5,
+      "unit": 0.1,
+      "anchor": "fixed",
+      "split": false
+    },
+    {
+      "id": "kit.pad",
+      "source": "pad",
+      "role": "pad",
+      "material": 6,
+      "unit": 0.1,
+      "anchor": "fixed",
+      "split": false
+    }
+  ]
+}

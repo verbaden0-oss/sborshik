@@ -10,6 +10,12 @@
         "Unity.RenderPipelines.Universal.Runtime",
         "VoxelTear.Rendering",
         "VoxelTear.Sandbox",
+        "VoxelTear.VoxImport",
+        "VoxelTear.Gameplay",
+        "VoxelTear.Physics",
+        "Unity.Physics",
+        "Unity.Transforms",
+        "Unity.InputSystem",
         "Unity.Collections",
         "Unity.Mathematics"
     ],

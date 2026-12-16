@@ -16,6 +16,7 @@ namespace VoxelTear.Sandbox
         World m_World;
         float m_Next;
         public float Volume { get; set; } = 0.6f;
+        public float ZoneGain { get; set; } = 1f;
         public int Played { get; private set; }
         public byte LastMaterial { get; private set; }
 
@@ -63,7 +64,7 @@ namespace VoxelTear.Sandbox
             m_Source.pitch = 1.04f - 0.09f * math.saturate(selected.Removed / 90f);
             if (Volume > 0f)
             {
-                m_Source.PlayOneShot(m_Clips[Family(selected.Material)], weight * Volume);
+                m_Source.PlayOneShot(m_Clips[Family(selected.Material)], weight * Volume * ZoneGain);
                 Played++;
             }
         }

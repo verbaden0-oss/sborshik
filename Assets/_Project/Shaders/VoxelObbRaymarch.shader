@@ -158,7 +158,7 @@ Shader "VoxelTear/VoxelObbRaymarch"
 
             #if defined(_STRESS_DEBUG_ON)
                 float stress = _GlobalBrickStressBuffer[surf.voxel.brickHandle];
-                color = lerp(color * 0.25, StressHeat(stress), 0.75);
+                if (stress >= 0.0) color = lerp(color * 0.25, StressHeat(stress), 0.75);
             #endif
 
                 float4 clipPos = TransformWorldToHClip(surf.positionWS);

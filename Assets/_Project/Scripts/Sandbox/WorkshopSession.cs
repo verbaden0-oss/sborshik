@@ -16,17 +16,14 @@ namespace VoxelTear.Sandbox
         public enum ScreenState
         {
             Preparing, Menu, Playing, Paused, Stations, Reset, Settings, Error,
-            SignPlaying, SignPaused, SignRecovery, SignRestart, SignPreview, SignResult
+            SignPlaying, SignPaused, SignRecovery, SignRestart, SignPreview, SignResult, SignCheckpoint,
+            AuthoredMenu, AuthoredPlaying, AuthoredPaused
         }
         [SerializeField] InputActionAsset controls;
         public ProceduralSandboxGenerator Range { get; private set; }
         public ScreenState State { get; private set; }
         static readonly string[] Names = { "Весь полигон", "Стенд материалов", "Коттедж", "Башня и сарай", "Арочный мост" };
-        static readonly float3[] Points =
-        {
-            default, ProceduralSandboxGenerator.StartPosition, new float3(-11, 1.05f, -0.8f),
-            new float3(6.5f, 1.05f, 1), new float3(-10, 1.05f, -8.3f)
-        };
+
         static readonly Color Ink = new Color32(24, 35, 43, 247);
         static readonly Color Paper = new Color32(242, 234, 219, 255);
         static readonly Color Mint = new Color32(56, 197, 173, 255);
@@ -60,12 +57,20 @@ namespace VoxelTear.Sandbox
             m_Group = Player.Simulation.GetExistingSystemManaged<SimulationSystemGroup>();
             m_Audio = gameObject.AddComponent<WorkshopAudio>();
             if (!LoadLocalData()) return;
+            LoadAuthoredCatalog();
             Prepare(ScreenState.Menu);
 #if UNITY_STANDALONE_WIN && !UNITY_EDITOR
             var args = System.Environment.GetCommandLineArgs();
-            if (ProfileProbePath != null) gameObject.AddComponent<ProfilePersistenceSmoke>();
+            if (CheckpointProbeStage != null) gameObject.AddComponent<CheckpointSmoke>();
+            else if (ProfileProbePath != null) gameObject.AddComponent<ProfilePersistenceSmoke>();
             else if (System.Array.IndexOf(args, "-signSmoke") >= 0) gameObject.AddComponent<SignWorkshopSmoke>();
             else if (System.Array.IndexOf(args, "-workshopSmoke") >= 0) gameObject.AddComponent<WorkshopSmoke>();
+            else if (System.Array.IndexOf(args, "-authoredSmoke") >= 0) gameObject.AddComponent<AuthoredWorkshopSmoke>();
+            else if (System.Array.IndexOf(args, "-seamSmoke") >= 0) gameObject.AddComponent<WorkshopSeamSmoke>();
+            else if (System.Array.IndexOf(args, "-scannerSmoke") >= 0) gameObject.AddComponent<WorkshopScannerSmoke>();
+#if WORKSHOP_BOUNDARY_QA
+            else if (System.Array.IndexOf(args, "-workshopBoundaryProbe") >= 0) gameObject.AddComponent<WorkshopBoundaryProbe>();
+#endif
 #endif
         }
 
@@ -83,16 +88,25 @@ namespace VoxelTear.Sandbox
         {
             if (State == ScreenState.Preparing)
             {
-                if (Time.frameCount > m_LoadFrame && Range.Ready && (Sign == null || Sign.Ready))
+                if (Authored?.Failure != null)
+                {
+                    m_RoomIssue = Authored.Failure;
+                    LeaveAuthoredWorkshop();
+                    return;
+                }
+                if (Time.frameCount > m_LoadFrame && Range.Ready && (Sign == null || Sign.Ready) &&
+                    (Authored == null || Authored.Ready))
                 {
                     if (m_AfterLoad == ScreenState.SignPlaying || m_AfterLoad == ScreenState.SignPaused)
                     {
                         FinishSignPreparing();
                     }
-                    else if (m_AfterLoad == ScreenState.Menu)
+                    else if (m_AfterLoad == ScreenState.AuthoredPlaying) ResumeAuthored();
+                    else if (m_AfterLoad == ScreenState.Menu || m_AfterLoad == ScreenState.AuthoredMenu)
                     {
                         Freeze(true);
-                        State = ScreenState.Menu;
+                        State = m_AfterLoad;
+                        if (State == ScreenState.Menu) RefreshCheckpoint();
                         Player.enabled = false;
                         Vector3 eye = new Vector3(15f, 10.5f, -15.5f);
                         transform.SetPositionAndRotation(eye, Quaternion.LookRotation(new Vector3(-6.5f, 2.5f, 0) - eye));
@@ -101,6 +115,12 @@ namespace VoxelTear.Sandbox
                 }
                 else if (Time.realtimeSinceStartup > m_Timeout)
                 {
+                    if (Authored != null)
+                    {
+                        m_RoomIssue = "Не удалось подготовить импортированные объекты комнаты.";
+                        LeaveAuthoredWorkshop();
+                        return;
+                    }
                     State = ScreenState.Error;
                     Debug.LogError("Workshop: полигон не подготовлен за 30 секунд.");
                 }
@@ -119,6 +139,8 @@ namespace VoxelTear.Sandbox
                 return;
             }
 
+            if (State == ScreenState.AuthoredPlaying) { UpdateAuthored(); return; }
+
             if (State == ScreenState.SignPlaying)
             {
                 UpdateSignPlaying();
@@ -132,7 +154,10 @@ namespace VoxelTear.Sandbox
                 {
                     case ScreenState.Paused: Play(); break;
                     case ScreenState.SignPaused: ResumeSign(); break;
+                    case ScreenState.AuthoredPaused: ResumeAuthored(); break;
+                    case ScreenState.AuthoredMenu: State = ScreenState.Menu; break;
                     case ScreenState.SignRecovery:
+                    case ScreenState.SignCheckpoint:
                     case ScreenState.SignRestart: State = ScreenState.SignPaused; break;
                     case ScreenState.SignPreview: CancelSignPreview(); break;
                     case ScreenState.SignResult:
@@ -181,9 +206,11 @@ namespace VoxelTear.Sandbox
 
         int RowCount => State switch
         {
-            ScreenState.Menu => 4, ScreenState.Paused or ScreenState.SignPaused => 6, ScreenState.Stations => 5,
+            ScreenState.Menu => AuthoredEntryRow + 1,
+            ScreenState.AuthoredMenu => AuthoredMenuRows, ScreenState.AuthoredPaused => 4,
+            ScreenState.Paused => 6, ScreenState.SignPaused => m_Checkpoints == null ? 6 : 7, ScreenState.Stations => 5,
             ScreenState.Reset => 6, ScreenState.Settings => m_SettingsNotSaved ? 7 : 6,
-            ScreenState.SignRecovery => 4, ScreenState.SignRestart or ScreenState.SignPreview => 2,
+            ScreenState.SignRecovery => 4, ScreenState.SignRestart or ScreenState.SignPreview or ScreenState.SignCheckpoint => 2,
             ScreenState.SignResult => m_PendingSign == null ? 3 : 4, _ => 1
         };
 
@@ -200,15 +227,20 @@ namespace VoxelTear.Sandbox
         {
             float y = State switch
             {
-                ScreenState.Menu => 230 + i * 54,
-                ScreenState.Paused or ScreenState.SignPaused => 140 + i * 54,
+                ScreenState.Menu => 226 + i * 42,
+                ScreenState.AuthoredMenu => 154 + i * Mathf.Min(50, 295 / AuthoredMenuRows),
+                ScreenState.AuthoredPaused => 199 + i * 56,
+                ScreenState.Paused => 140 + i * 54,
+                ScreenState.SignPaused => m_Checkpoints == null ? 140 + i * 54 : 123 + i * 47,
+                ScreenState.SignCheckpoint => 265 + i * 54,
                 ScreenState.SignRecovery or ScreenState.SignPreview or ScreenState.SignResult or ScreenState.SignRestart
                     => 210 + i * 54,
                 ScreenState.Settings => 101 + i * 51,
                 ScreenState.Error => 394,
                 _ => 152 + i * 51
             };
-            return new Rect(32, y, 380, State == ScreenState.Settings ? 51 : 43);
+            return new Rect(32, y, 380, State == ScreenState.Menu ? 39 :
+                State == ScreenState.AuthoredMenu ? Mathf.Min(43, 286 / AuthoredMenuRows) : State == ScreenState.Settings ? 51 : 43);
         }
 
         void Activate(int i)
@@ -216,10 +248,11 @@ namespace VoxelTear.Sandbox
             switch (State)
             {
                 case ScreenState.Menu:
-                    if (i == 0) Play();
-                    else if (i == 1) BeginSign();
-                    else if (i == 2) OpenSettings();
-                    else Quit();
+                    ActivateWorkshopMenu(i);
+                    break;
+                case ScreenState.AuthoredMenu:
+                case ScreenState.AuthoredPaused:
+                    ActivateAuthored(i);
                     break;
                 case ScreenState.Paused:
                     if (i == 0) Play();
@@ -232,13 +265,14 @@ namespace VoxelTear.Sandbox
                 case ScreenState.SignPaused:
                 case ScreenState.SignRecovery:
                 case ScreenState.SignRestart:
+                case ScreenState.SignCheckpoint:
                 case ScreenState.SignPreview:
                 case ScreenState.SignResult:
                     ActivateSign(i);
                     break;
                 case ScreenState.Stations:
                     if (i == 4) State = ScreenState.Paused;
-                    else { Player.Recenter(Points[i + 1]); Play(); }
+                    else { Player.Recenter(WorkshopContent.StationStart((Station)(i + 1))); Play(); }
                     break;
                 case ScreenState.Reset:
                     if (i == 5) State = ScreenState.Paused;
@@ -295,7 +329,7 @@ namespace VoxelTear.Sandbox
             if (State != ScreenState.Paused && State != ScreenState.Reset) return;
             Prepare(toMenu ? ScreenState.Menu : ScreenState.Playing);
             Range.Rebuild(station);
-            if (station != Station.All) Player.Recenter(Points[(int)station]);
+            if (station != Station.All) Player.Recenter(WorkshopContent.StationStart(station));
         }
 
         void Freeze(bool freeze)
@@ -322,12 +356,18 @@ namespace VoxelTear.Sandbox
 
         void OnApplicationFocus(bool focused)
         {
-            if (!focused && !Application.isBatchMode) Pause();
+            if (!focused && !Application.isBatchMode)
+            {
+                if (State == ScreenState.AuthoredPlaying) PauseAuthored();
+                else Pause();
+            }
         }
 
         void OnDestroy()
         {
             Sign?.Dispose();
+            Authored?.Dispose();
+            RestoreRoomMood();
             Freeze(false);
         }
 
@@ -359,6 +399,12 @@ namespace VoxelTear.Sandbox
             float scale = Scale;
             GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1));
             float w = Screen.width / scale, h = Screen.height / scale;
+            if (State == ScreenState.AuthoredPlaying)
+            {
+                DrawAuthoredHud();
+                GUI.matrix = previous;
+                return;
+            }
             if (State == ScreenState.SignPlaying)
             {
                 DrawSignHud(w, h, scale);
@@ -373,9 +419,11 @@ namespace VoxelTear.Sandbox
             string title = State switch
             {
                 ScreenState.Menu => "Свободный полигон", ScreenState.Paused => "Пауза",
+                ScreenState.AuthoredMenu => "Лаборатории моделей", ScreenState.AuthoredPaused => Authored.Level.title,
                 ScreenState.Reset => "Что восстановить?", ScreenState.Stations => "Куда перейти?",
                 ScreenState.Settings => "Настройки", ScreenState.Error => "Не удалось запустить",
                 ScreenState.SignPaused => "Пауза · Вывеска",
+                ScreenState.SignCheckpoint => "Снимок заказа",
                 ScreenState.SignRecovery => "Возврат деталей",
                 ScreenState.SignRestart => "Начать заново?",
                 ScreenState.SignPreview => "Пробный оттиск",
@@ -386,11 +434,24 @@ namespace VoxelTear.Sandbox
             switch (State)
             {
                 case ScreenState.Menu:
-                    Text(111, "Пять материалов для свободной игры.\nИли восстановите старую вывеску на заказ.", 16, Paper);
+                    Text(98, "Свободная игра или восстановление вывески.", 16, Paper);
+                    if (m_CheckpointNotice != null)
+                        SignText(new Rect(32, 139, 380, 24), m_CheckpointNotice, 13, Mint);
                     if (m_ProfileNotice != null)
-                        SignText(new Rect(32, 158, 380, 31), m_ProfileNotice, 13, Honey);
+                        SignText(new Rect(32, 165, 380, 26), m_ProfileNotice, 13, Honey);
                     if (m_SettingsNotice != null)
-                        SignText(new Rect(32, 190, 380, 31), m_SettingsNotice, 13, Honey);
+                        SignText(new Rect(32, 193, 380, 26), m_SettingsNotice, 13, Honey);
+                    break;
+                case ScreenState.AuthoredMenu:
+                    SignText(new Rect(32,112,380,35), m_RoomIssue ?? "Две физические комнаты из импортированных модулей.", 14, Paper);
+                    break;
+                case ScreenState.AuthoredPaused:
+                    Text(119, "Изменения учебной комнаты не записываются в профиль. Можно начать заново или сменить набор.", 15, Paper);
+                    break;
+                case ScreenState.SignCheckpoint:
+                    Text(113, "Повреждения форм и места на столе останутся. Свободные детали вернутся на полку.", 16, Paper);
+                    Text(163, "Начнёте у рамы. Положение, движение и сколы стен не сохраняются.", 16, Paper);
+                    if (m_CheckpointNotice != null) Text(212, m_CheckpointNotice, 14, Honey);
                     break;
                 case ScreenState.Paused:
                 case ScreenState.SignPaused:
@@ -450,7 +511,7 @@ namespace VoxelTear.Sandbox
                 if (State == ScreenState.Settings && m_SettingsNotice != null)
                     Text(457, m_SettingsNotice, 13, Honey);
                 else
-                    Text(458, State == ScreenState.Settings ? "Стрелки   /   Enter    ·    Esc   сохранить" :
+                    Text(State == ScreenState.Menu ? 475 : 458, State == ScreenState.Settings ? "Стрелки   /   Enter    ·    Esc   сохранить" :
                         "Стрелки   /   Enter    ·    Мышь", 13, new Color32(170, 190, 192, 255));
             }
             GUI.EndGroup();
@@ -465,14 +526,15 @@ namespace VoxelTear.Sandbox
 
         string Caption(int i) => State switch
         {
-            ScreenState.Menu => StartChoices[i],
+            ScreenState.Menu => MenuCaption(i),
+            ScreenState.AuthoredMenu or ScreenState.AuthoredPaused => AuthoredCaption(i),
             ScreenState.Paused => PauseChoices[i],
             ScreenState.Settings => i == 3 ? "Инверсия по Y:    " + (Player.InvertY ? "Да" : "Нет") :
                 i == 4 ? "Вернуть настройки по умолчанию" : i == 6 ? "Применить без записи" :
                 m_SettingsNotSaved ? "Повторить сохранение" : "Сохранить и вернуться",
             ScreenState.Stations => i == 4 ? "Назад" : Names[i + 1],
             ScreenState.Reset => i == 5 ? "Назад" : Names[i],
-            ScreenState.SignPaused or ScreenState.SignRecovery or ScreenState.SignRestart or
+            ScreenState.SignPaused or ScreenState.SignRecovery or ScreenState.SignRestart or ScreenState.SignCheckpoint or
                 ScreenState.SignPreview or ScreenState.SignResult => SignCaption(i),
             _ => "Выйти из игры"
         };

@@ -21,6 +21,47 @@ namespace VoxelTear.Gameplay
         Camera m_Camera;
         GUIStyle m_Text;
         bool m_Scanner;
+        World m_ReadingWorld;
+        EntityQuery m_Arena, m_Palette;
+
+        public static string FormatLoad(VoxelStressStatus status, float ratio) => status switch
+        {
+            VoxelStressStatus.Awaiting => "Расчёт нагрузки…",
+            VoxelStressStatus.Current when ratio > 10f => "Нагрузка: > 1000%",
+            VoxelStressStatus.Current when ratio > 0f && ratio < .01f => "Нагрузка: < 1%",
+            VoxelStressStatus.Current => $"Нагрузка: {ratio:P0}",
+            VoxelStressStatus.Unsupported => "Вне расчёта нагрузки",
+            _ => "Нет цели для сканера",
+        };
+
+        public VoxelStressStatus ReadFocus(in VoxelRayHit focus, out float ratio)
+        {
+            ratio = 0f;
+            var world = m_Player?.Simulation;
+            if (focus.Entity == Entity.Null || world == null || !world.IsCreated) return VoxelStressStatus.None;
+            var em = world.EntityManager;
+            if (world != m_ReadingWorld)
+            {
+                ReleaseQueries();
+                m_ReadingWorld = world;
+                m_Arena = em.CreateEntityQuery(ComponentType.ReadOnly<VoxelArenaSingleton>());
+                m_Palette = em.CreateEntityQuery(ComponentType.ReadOnly<VoxelMaterialTable>());
+            }
+            if (!m_Arena.TryGetSingleton(out VoxelArenaSingleton arena)) return VoxelStressStatus.None;
+            m_Palette.TryGetSingleton(out VoxelMaterialTable materials);
+            em.CompleteAllTrackedJobs(); // Raw arena access must follow all writers.
+            return VoxelStressReadout.Read(em, arena.Arena, materials.Table, focus.Entity, focus.Cell, out ratio);
+        }
+
+        void ReleaseQueries()
+        {
+            if (m_ReadingWorld != null && m_ReadingWorld.IsCreated)
+            {
+                m_Arena.Dispose();
+                m_Palette.Dispose();
+            }
+            m_ReadingWorld = null;
+        }
 
         void Awake()
         {
@@ -28,9 +69,9 @@ namespace VoxelTear.Gameplay
             m_Camera = GetComponent<Camera>();
         }
 
-        void Update()
+        void LateUpdate()
         {
-            bool enabledNow = m_Player.Tool == DemolitionTool.Scanner;
+            bool enabledNow = m_Player.ControlsActive && m_Player.Tool == DemolitionTool.Scanner;
             if (enabledNow == m_Scanner) return;
             if (enabledNow) Shader.EnableKeyword(Keyword);
             else Shader.DisableKeyword(Keyword);
@@ -41,6 +82,7 @@ namespace VoxelTear.Gameplay
         {
             if (m_Scanner) Shader.DisableKeyword(Keyword);
             m_Scanner = false;
+            ReleaseQueries();
         }
 
         void OnGUI()
@@ -72,7 +114,9 @@ namespace VoxelTear.Gameplay
             Box(22, 22, 234, 40, Dark);
             Box(22, 22, 4, 40, color);
             Label(36, 31, 220, "ПОЛИГОН  /  " + Tools[(int)m_Player.Tool - 1], color, 14);
-            if (m_Scanner && tool.Focus.Entity != Entity.Null)
+            float ratio = 0f;
+            var reading = m_Scanner ? ReadFocus(tool.Focus, out ratio) : VoxelStressStatus.None;
+            if (reading != VoxelStressStatus.None)
             {
                 Box(22, 65, 234, 113, Dark);
                 byte id = tool.Focus.Material;
@@ -80,12 +124,12 @@ namespace VoxelTear.Gameplay
                 Label(36, 72, 215, material + "   " + tool.Focus.Distance.ToString("0.0") + " м", Color.white, 16);
                 Label(36, 97, 215, math.isfinite(tool.Hardness) && math.isfinite(tool.Mass)
                     ? $"Порог {tool.Hardness:0} Дж  •  {tool.Mass:0.#} кг" : "Неподвижное основание", Color.white, 13);
-                Label(36, 122, 215, tool.Calculating ? "Расчёт нагрузки…" : tool.StressKnown
-                    ? $"Нагрузка: {tool.Stress:P0}" : "Нет расчёта нагрузки", color, 13);
-                if (tool.StressKnown)
+                Label(36, 122, 215, FormatLoad(reading, ratio), color, 13);
+                if (reading == VoxelStressStatus.Current)
                 {
+                    float fill = math.saturate(ratio);
                     Box(36, 153, 205, 6, Color.gray);
-                    Box(36, 153, 205 * math.saturate(tool.Stress), 6, Color.Lerp(Cyan, Color.red, math.saturate(tool.Stress)));
+                    Box(36, 153, 205 * fill, 6, Color.Lerp(Cyan, Color.red, fill));
                 }
             }
             Box(x - 10, y - 1, 6, 2, Color.white);
@@ -98,7 +142,7 @@ namespace VoxelTear.Gameplay
                 byte id = tool.Focus.Material;
                 string action = m_Player.Tool switch
                 {
-                    DemolitionTool.Hammer => tool.Focus.Distance <= 2.6f ? "ЛКМ   Сколоть" : "Подойдите ближе",
+                    DemolitionTool.Hammer => tool.Focus.Distance <= WeaponSystems.HammerReach ? "ЛКМ   Сколоть" : "Подойдите ближе",
                     DemolitionTool.Charge => tool.Focus.Distance <= 25f ? "ЛКМ   Установить" : "Подойдите ближе",
                     _ => tool.Focus.Distance <= 25f ? "ЛКМ   Применить" : "Подойдите ближе"
                 };

@@ -4,6 +4,7 @@ using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
 using Unity.Jobs;
 using Unity.Mathematics;
+using Unity.Transforms;
 using UnityEngine;
 using VoxelTear.Core;
 using VoxelTear.ECS.Components;
@@ -23,7 +24,8 @@ namespace VoxelTear.Rendering
         VoxelGpuPoolManager m_Pools;
         BlobAssetReference<VoxelMaterialTableBlob> m_Palette;
         EntityQuery m_DirtyQuery;
-        EntityQuery m_AllVolumesQuery;
+        EntityQuery m_AllVolumesQuery, m_StressQuery;
+        NativeHashMap<int, float> m_PreviousHeat, m_CurrentHeat;
         bool m_WarnedMissingSettings;
 
         public VoxelGpuPoolManager Pools => m_Pools;
@@ -32,6 +34,10 @@ namespace VoxelTear.Rendering
         {
             m_DirtyQuery = GetEntityQuery(ComponentType.ReadOnly<VoxelVolumeHeader>(), ComponentType.ReadOnly<VoxelGpuDirty>());
             m_AllVolumesQuery = GetEntityQuery(ComponentType.ReadOnly<VoxelVolumeHeader>());
+            m_StressQuery = GetEntityQuery(ComponentType.ReadOnly<VoxelVolumeHeader>(), ComponentType.ReadOnly<LocalTransform>(),
+                ComponentType.ReadOnly<VoxelStressState>(), ComponentType.ReadOnly<VoxelBrickStress>());
+            m_PreviousHeat = new NativeHashMap<int, float>(64, Allocator.Persistent);
+            m_CurrentHeat = new NativeHashMap<int, float>(64, Allocator.Persistent);
             RequireForUpdate<VoxelArenaSingleton>();
         }
 
@@ -39,6 +45,8 @@ namespace VoxelTear.Rendering
         {
             m_Pools?.Dispose();
             m_Pools = null;
+            if (m_PreviousHeat.IsCreated) m_PreviousHeat.Dispose();
+            if (m_CurrentHeat.IsCreated) m_CurrentHeat.Dispose();
         }
 
         protected override void OnUpdate()
@@ -58,6 +66,7 @@ namespace VoxelTear.Rendering
             }
 
             bool poolsRecreated = m_Pools.EnsureCapacity(arena.MacroLength, arena.BrickPoolLength);
+            PublishStress(arena, table.Table, poolsRecreated);
             var query = poolsRecreated ? m_AllVolumesQuery : m_DirtyQuery;
             if (query.IsEmpty)
             {
@@ -67,22 +76,9 @@ namespace VoxelTear.Rendering
 
             using var entities = query.ToEntityArray(Allocator.TempJob);
             using var headers = query.ToComponentDataArray<VoxelVolumeHeader>(Allocator.TempJob);
-            using var ratios = new NativeHashMap<int, float>(64, Allocator.Temp);
             using var volumes = new NativeList<int2>(headers.Length, Allocator.TempJob);
             for (int i = 0; i < headers.Length; i++)
             {
-                if (EntityManager.HasBuffer<VoxelBrickStress>(entities[i]))
-                {
-                    var stress = EntityManager.GetBuffer<VoxelBrickStress>(entities[i], true);
-                    for (int k = 0; k < stress.Length; k++)
-                    {
-                        var entry = stress[k];
-                        if ((uint)(entry.MacroSlot - headers[i].ArenaMacroOffset) >= (uint)headers[i].MacroCapacity) continue;
-                        uint h = arena.GetMacroSlot(entry.MacroSlot);
-                        if (h != VoxelArena.EmptyHandle)
-                            ratios.TryAdd((int)h, entry.Ratio);
-                    }
-                }
                 if (!poolsRecreated && EntityManager.HasBuffer<VoxelChangedBrick>(entities[i]))
                 {
                     var changes = EntityManager.GetBuffer<VoxelChangedBrick>(entities[i], true);
@@ -111,14 +107,6 @@ namespace VoxelTear.Rendering
                 StagingMaterials = stagingMat,
             }.Run();
 
-            if (!ratios.IsEmpty)
-                for (int i = 0; i < brickHeaders.Length; i++)
-                {
-                    var header = brickHeaders[i];
-                    if (!ratios.TryGetValue((int)header.DstBrickIndex, out float ratio)) continue;
-                    header.Stress = ratio;
-                    brickHeaders[i] = header;
-                }
             using var damage = new NativeArray<uint>(brickHeaders.Length * VoxelGpuPoolManager.DamageWordsPerBrick,
                 Allocator.TempJob, NativeArrayOptions.ClearMemory);
             new PackDamageJob { Arena = arena, Bricks = brickHeaders.AsArray(), Packed = damage }.Run();
@@ -135,6 +123,44 @@ namespace VoxelTear.Rendering
                     EntityManager.GetBuffer<VoxelChangedBrick>(entities[i]).Clear();
                 EntityManager.SetComponentEnabled<VoxelGpuDirty>(entities[i], false);
             }
+        }
+
+        // A separate display channel. The previous GPU map has no authority to validate a new occupant:
+        // build the live map first, then clear only handles with no current reading.
+        void PublishStress(in VoxelArena arena, BlobAssetReference<VoxelMaterialTableBlob> palette, bool recreated)
+        {
+            m_CurrentHeat.Clear();
+            if (recreated) m_PreviousHeat.Clear(); // new GPU storage is prefilled with NoHeat
+            var em = EntityManager;
+            using var entities = m_StressQuery.ToEntityArray(Allocator.Temp);
+            using var updates = new NativeList<uint2>(64, Allocator.Temp);
+            foreach (var e in entities)
+            {
+                var h = em.GetComponentData<VoxelVolumeHeader>(e);
+                if (!VoxelStressInputs.CanStress(h) || !em.HasComponent<VoxelStressDirty>(e) ||
+                    em.IsComponentEnabled<VoxelStressDirty>(e) ||
+                    VoxelStressReadout.VolumeStatus(h, em.GetComponentData<LocalTransform>(e), palette,
+                        em.GetComponentData<VoxelStressState>(e), false) != VoxelStressStatus.Current)
+                    continue;
+                var stress = em.GetBuffer<VoxelBrickStress>(e, true);
+                for (int i = 0; i < stress.Length; i++)
+                {
+                    var b = stress[i];
+                    if (!VoxelStressReadout.HasReading(b) ||
+                        (uint)(b.MacroSlot - h.ArenaMacroOffset) >= (uint)h.MacroCapacity ||
+                        (uint)b.MacroSlot >= (uint)arena.MacroLength) continue;
+                    uint handle = arena.GetMacroSlot(b.MacroSlot);
+                    if (handle >= (uint)arena.BrickPoolLength || arena.Occupancy((int)handle).IsEmpty() ||
+                        !m_CurrentHeat.TryAdd((int)handle, b.Ratio)) continue;
+                    if (!m_PreviousHeat.TryGetValue((int)handle, out float was) || was != b.Ratio)
+                        updates.Add(new uint2(handle, math.asuint(b.Ratio)));
+                }
+            }
+            foreach (var previous in m_PreviousHeat)
+                if (!m_CurrentHeat.ContainsKey(previous.Key))
+                    updates.Add(new uint2((uint)previous.Key, math.asuint(VoxelStressReadout.NoHeat)));
+            m_Pools.UploadStress(updates.AsArray());
+            (m_PreviousHeat, m_CurrentHeat) = (m_CurrentHeat, m_PreviousHeat);
         }
 
         // Визуальный скол: по 4 бита на ячейку, урон в арене остаётся 8-битным.
@@ -233,7 +259,7 @@ namespace VoxelTear.Rendering
                         if (handle == VoxelArena.EmptyHandle)
                             continue;
 
-                        BrickHeaders.Add(new BrickUploadHeader { DstBrickIndex = handle, Stress = 0f });
+                        BrickHeaders.Add(new BrickUploadHeader { DstBrickIndex = handle });
                         StagingOccupancy.AddRange(occ + handle, VoxelGpuPoolManager.OccupancyWordsPerBrick);
                         StagingMaterials.AddRange(mats + handle, VoxelGpuPoolManager.MaterialWordsPerBrick);
                     }

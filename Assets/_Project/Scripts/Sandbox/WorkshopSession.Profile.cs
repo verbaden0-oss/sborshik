@@ -11,6 +11,10 @@ namespace VoxelTear.Sandbox
         string m_ProfileNotice, m_SettingsNotice;
         internal string ProfileProbePath { get; private set; }
         internal bool ProfileProbeWrites { get; private set; }
+        internal string CheckpointProbeStage { get; private set; }
+#if WORKSHOP_CHECKPOINT_INTERRUPT_QA
+        string m_CheckpointProbeNonce;
+#endif
         internal bool BestIsPersistent => BestSign != null && BestSign.AttemptKey == m_SavedBest?.AttemptKey;
         internal WorkshopSettings ActiveSettings => new WorkshopSettings(Player.LookSensitivity, m_Camera.fieldOfView,
             Player.InvertY, m_Audio.Volume);
@@ -20,9 +24,16 @@ namespace VoxelTear.Sandbox
             var options = WorkshopSettings.Default;
 #if UNITY_STANDALONE_WIN && !UNITY_EDITOR
             var args = Environment.GetCommandLineArgs();
-            int probe = Array.IndexOf(args, "-profileSmoke");
-            bool diagnostic = probe >= 0 || Array.IndexOf(args, "-signSmoke") >= 0 || Array.IndexOf(args, "-workshopSmoke") >= 0;
-            if (probe >= 0 && !ConfigureProfileProbe(args, probe))
+            int profileProbe = Array.IndexOf(args, "-profileSmoke");
+            int checkpointProbe = Array.IndexOf(args, "-checkpointSmoke");
+            int probe = checkpointProbe >= 0 ? checkpointProbe : profileProbe;
+            bool diagnostic = probe >= 0 || Array.IndexOf(args, "-signSmoke") >= 0 || Array.IndexOf(args, "-workshopSmoke") >= 0 ||
+                Array.IndexOf(args, "-authoredSmoke") >= 0 || Array.IndexOf(args, "-seamSmoke") >= 0 ||
+                Array.IndexOf(args, "-scannerSmoke") >= 0;
+#if WORKSHOP_BOUNDARY_QA
+            diagnostic |= Array.IndexOf(args, "-workshopBoundaryProbe") >= 0;
+#endif
+            if (probe >= 0 && ((profileProbe >= 0 && checkpointProbe >= 0) || !ConfigureProfileProbe(args, probe, checkpointProbe >= 0)))
             {
                 Debug.LogError("Workshop: неверный или небезопасный каталог автономной проверки профиля.");
                 State = ScreenState.Error;
@@ -34,7 +45,7 @@ namespace VoxelTear.Sandbox
             if (!diagnostic || ProfileProbePath != null)
             {
                 string root = ProfileProbePath ?? Path.Combine(Application.persistentDataPath, "Workshop");
-                m_Profile = new WorkshopProfileStore(root);
+                SetPersistenceDirectory(root);
                 var prints = m_Profile.LoadBest();
                 BestSign = m_SavedBest = prints.Value;
                 m_ProfileNotice = ProfileReadMessage(prints.Status);
@@ -86,25 +97,41 @@ namespace VoxelTear.Sandbox
         static float LegacyNumber(float value, float fallback, float low, float high) =>
             float.IsNaN(value) || float.IsInfinity(value) ? fallback : Mathf.Clamp(value, low, high);
 
-        bool ConfigureProfileProbe(string[] args, int probe)
+        bool ConfigureProfileProbe(string[] args, int probe, bool checkpoint)
         {
             int token = Array.IndexOf(args, "-profileToken");
             if (probe + 1 >= args.Length || token < 0 || token + 1 >= args.Length ||
                 !Guid.TryParseExact(args[token + 1], "N", out Guid key) || key == Guid.Empty) return false;
             string stage = args[probe + 1];
-            if (stage != "write" && stage != "read") return false;
+            bool checkpointMode = checkpoint && (stage == "peek" || stage == "stale" || stage == "incompatible");
+#if WORKSHOP_CHECKPOINT_INTERRUPT_QA
+            checkpointMode |= checkpoint && (stage == "resave" || stage == "interrupt");
+#endif
+            if (stage != "write" && stage != "read" && !checkpointMode) return false;
             ProfileProbeWrites = stage == "write";
+            CheckpointProbeStage = checkpoint ? stage : null;
             try
             {
                 // A distinct nonce and a project-local output only. Never use the live directory for QA.
                 var logs = new DirectoryInfo(Path.Combine(Directory.GetCurrentDirectory(), "Logs"));
                 if (!logs.Exists || (logs.Attributes & FileAttributes.ReparsePoint) != 0) return false;
                 var probeFolder = new DirectoryInfo(Path.Combine(logs.FullName, "ProfileQA-" + key.ToString("N")));
-                if (ProfileProbeWrites ? probeFolder.Exists || File.Exists(probeFolder.FullName) :
-                    !probeFolder.Exists || (probeFolder.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                if (File.Exists(probeFolder.FullName) ||
+                    (probeFolder.Exists && (probeFolder.Attributes & FileAttributes.ReparsePoint) != 0) ||
+                    (!ProfileProbeWrites && !probeFolder.Exists) || (!checkpoint && ProfileProbeWrites && probeFolder.Exists)) return false;
+                foreach (string file in new[] { WorkshopProfileStore.ProfileFileName, WorkshopProfileStore.SettingsFileName, WorkshopCheckpointStore.FileName })
+                foreach (string suffix in new[] { "", ".bak", ".lock" })
+                {
+                    string path = Path.Combine(probeFolder.FullName, file + suffix);
+                    if (Directory.Exists(path) || (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0))
+                        return false;
+                }
                 if (probeFolder.FullName.StartsWith(Path.GetFullPath(Application.persistentDataPath) + Path.DirectorySeparatorChar,
                         StringComparison.OrdinalIgnoreCase)) return false;
                 ProfileProbePath = probeFolder.FullName;
+#if WORKSHOP_CHECKPOINT_INTERRUPT_QA
+                m_CheckpointProbeNonce = key.ToString("N");
+#endif
                 return true;
             }
             catch (Exception e) when (WorkshopAtomicFile<WorkshopSettings>.ExpectedIo(e)) { return false; }
@@ -162,6 +189,8 @@ namespace VoxelTear.Sandbox
                 return false;
             }
             m_PendingSign = null;
+            // The durable receipt wins even if the optional tombstone cannot be written.
+            m_Checkpoints?.Consume(CurrentSign.AttemptKey);
             // The canonical file owns the tie rule, including a competing process's result.
             BestSign = m_SavedBest;
             m_ProfileNotice = outcome.Status == WriteStatus.Saved ? "Новый лучший оттиск сохранён." :

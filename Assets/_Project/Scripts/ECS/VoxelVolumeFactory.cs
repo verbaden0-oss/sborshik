@@ -77,6 +77,7 @@ namespace VoxelTear.ECS
 
             em.AddBuffer<VoxelChangedBrick>(e);
             em.AddBuffer<VoxelBrickStress>(e);
+            em.AddComponent<VoxelStressState>(e);
             em.AddComponent<VoxelStressDirty>(e);
             em.AddComponent<VoxelSplitImpulse>(e);
             em.AddComponent<VoxelGpuDirty>(e);
@@ -95,6 +96,21 @@ namespace VoxelTear.ECS
         {
             float3 origin = -(float3)voxelDims * voxelSize * 0.5f;
             return CreateVolume(em, voxelDims, voxelSize, flags, position, rotation, origin);
+        }
+
+        /// <summary>Изменение физической опоры с ревизией, даже если флаг потом вернут обратно.</summary>
+        public static bool SetAnchored(EntityManager em, Entity entity, bool anchored)
+        {
+            if (!em.HasComponent<VoxelVolumeHeader>(entity)) return false;
+            var header = em.GetComponentData<VoxelVolumeHeader>(entity);
+            if (header.HasFlag(VoxelVolumeFlags.IsAnchored) == anchored) return false;
+            header.Flags = anchored ? header.Flags | VoxelVolumeFlags.IsAnchored :
+                header.Flags & ~VoxelVolumeFlags.IsAnchored;
+            header.AdvanceAnchorRevision();
+            em.SetComponentData(entity, header);
+            em.SetComponentEnabled<VoxelColliderDirty>(entity, true);
+            em.SetComponentEnabled<VoxelStressDirty>(entity, true);
+            return true;
         }
 
         /// <summary>Начинает пакетную запись вокселей в объём (см. VoxelVolumeWriter).</summary>
@@ -120,6 +136,7 @@ namespace VoxelTear.ECS
         VoxelArena m_Arena;
         VoxelVolumeHeader m_Header;
         int m_Delta;
+        bool m_Changed;
 
         internal VoxelVolumeWriter(EntityManager em, Entity entity, VoxelArena arena, VoxelVolumeHeader header)
         {
@@ -128,6 +145,7 @@ namespace VoxelTear.ECS
             m_Arena = arena;
             m_Header = header;
             m_Delta = 0;
+            m_Changed = false;
         }
 
         public int3 VoxelDims => m_Header.VoxelDims;
@@ -139,7 +157,8 @@ namespace VoxelTear.ECS
         {
             if (!InBounds(voxel))
                 return;
-            m_Delta += m_Arena.SetVoxel(m_Header.ArenaMacroOffset, m_Header.BrickDims, voxel, material);
+            m_Delta += m_Arena.SetVoxel(m_Header.ArenaMacroOffset, m_Header.BrickDims, voxel, material, out bool changed);
+            m_Changed |= changed;
         }
 
         public byte Get(int3 voxel) =>
@@ -159,7 +178,10 @@ namespace VoxelTear.ECS
         public void End()
         {
             m_Header.ActiveVoxelCount += m_Delta;
+            if (m_Changed) m_Header.AdvanceShapeRevision();
             m_Delta = 0;
+            m_Changed = false;
+            // The upload may also contain wear written directly during checkpoint restore.
             m_Em.SetComponentData(m_Entity, m_Header);
             m_Em.GetBuffer<VoxelChangedBrick>(m_Entity).Clear(); // пакетная запись обновляет весь OVV
             m_Em.SetComponentEnabled<VoxelGpuDirty>(m_Entity, true);

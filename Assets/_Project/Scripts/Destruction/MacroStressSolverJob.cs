@@ -50,6 +50,7 @@ namespace VoxelTear.Destruction
             for (int e = 0; e < Seams.Length; e++)
             {
                 var seam = Seams[e];
+                if (!ValidStiffness(seam.Stiffness)) continue;
                 links[6 * seam.A + (int)seam.Face] = e + 1;
                 links[6 * seam.B + (int)VoxelBitMath.Opposite(seam.Face)] = e + 1;
             }
@@ -98,19 +99,26 @@ namespace VoxelTear.Destruction
                     int i = reverse ? count - 1 - step : step;
                     var node = Nodes[i];
                     if (node.Anchored || !NodeResults[i].Supported) continue;
-                    float3 weighted = gravity * node.Mass;
-                    float sum = 0f;
+                    // Finite float warm seeds and material weights can overflow before the division.
+                    // Keep only the intermediate sums in double; history and public results stay compact.
+                    float mass = node.Mass > 0f && math.isfinite(node.Mass) ? node.Mass : 0f;
+                    double3 weighted = (double3)gravity * mass;
+                    double sum = 0;
                     for (int dir = 0; dir < 6; dir++)
                     {
                         int index = links[6 * i + dir] - 1;
                         if (index < 0) continue;
                         var seam = Seams[index];
                         int neighbor = seam.A == i ? seam.B : seam.A;
-                        weighted += seam.Stiffness * Displacements[neighbor];
+                        weighted += seam.Stiffness * (double3)Displacements[neighbor];
                         sum += seam.Stiffness;
                     }
-                    if (sum > 0f)
-                        Displacements[i] = math.lerp(Displacements[i], weighted / sum, omega);
+                    if (sum > 0)
+                    {
+                        double3 before = Displacements[i];
+                        double3 next = before + omega * (weighted / sum - before);
+                        Displacements[i] = (float3)math.clamp(next, new double3(-float.MaxValue), new double3(float.MaxValue));
+                    }
                 }
             }
 
@@ -120,7 +128,7 @@ namespace VoxelTear.Destruction
                 var a = NodeResults[seam.A];
                 var b = NodeResults[seam.B];
                 var result = a.Supported && b.Supported
-                    ? Evaluate(seam, Displacements[seam.B] - Displacements[seam.A]) : default;
+                    ? EvaluateFinite(seam, (double3)Displacements[seam.B] - (double3)Displacements[seam.A]) : default;
                 SeamResults[e] = result;
                 a.PeakRatio = math.max(a.PeakRatio, result.Ratio);
                 b.PeakRatio = math.max(b.PeakRatio, result.Ratio);
@@ -129,24 +137,36 @@ namespace VoxelTear.Destruction
             }
         }
 
-        public static MacroStressSeamResult Evaluate(in MacroStressSeam seam, float3 displacementDelta)
+        public static MacroStressSeamResult Evaluate(in MacroStressSeam seam, float3 displacementDelta) =>
+            EvaluateFinite(seam, (double3)displacementDelta);
+
+        static MacroStressSeamResult EvaluateFinite(in MacroStressSeam seam, double3 displacementDelta)
         {
-            float3 force = seam.Stiffness * displacementDelta;
-            float3 normal = VoxelBitMath.FaceNormal(seam.Face);
-            float normalForce = math.dot(force, normal);
-            float shearForce = math.length(force - normalForce * normal);
-            float compression = math.max(0f, -normalForce);
-            float maxShear = seam.ShearLimit + seam.Friction * compression;
+            if (!ValidStiffness(seam.Stiffness) || !math.all(math.isfinite(displacementDelta))) return default;
+            double3 force = seam.Stiffness * displacementDelta;
+            double3 normal = (double3)(float3)VoxelBitMath.FaceNormal(seam.Face);
+            double normalForce = math.dot(force, normal);
+            double shearForce = math.length(force - normalForce * normal);
+            double compression = math.max(0, -normalForce);
+            double friction = seam.Friction >= 0f && math.isfinite(seam.Friction) ? seam.Friction : 0;
+            double maxShear = seam.ShearLimit + friction * compression;
             float ratio = math.max(Ratio(compression, seam.CompressionLimit),
-                math.max(Ratio(math.max(0f, normalForce), seam.TensionLimit), Ratio(shearForce, maxShear)));
-            return new MacroStressSeamResult { NormalForce = normalForce, ShearForce = shearForce, Ratio = ratio };
+                math.max(Ratio(math.max(0, normalForce), seam.TensionLimit), Ratio(shearForce, maxShear)));
+            return new MacroStressSeamResult
+            {
+                NormalForce = (float)math.clamp(normalForce, -float.MaxValue, float.MaxValue),
+                ShearForce = (float)math.min(shearForce, float.MaxValue),
+                Ratio = ratio,
+            };
         }
 
-        static float Ratio(float load, float limit)
+        static bool ValidStiffness(float value) => value > 0f && math.isfinite(value);
+
+        static float Ratio(double load, double limit)
         {
-            if (!(load > 0f) || float.IsPositiveInfinity(limit))
+            if (!(load > 0) || double.IsPositiveInfinity(limit))
                 return 0f;
-            return limit > 0f ? math.min(load / limit, float.MaxValue) : float.MaxValue;
+            return limit > 0 ? (float)math.min(load / limit, float.MaxValue) : float.MaxValue;
         }
     }
 }

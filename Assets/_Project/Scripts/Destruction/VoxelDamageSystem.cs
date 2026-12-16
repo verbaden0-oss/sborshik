@@ -27,6 +27,7 @@ namespace VoxelTear.Destruction
         public void OnCreate(ref SystemState state)
         {
             m_Stream = state.EntityManager.CreateSingletonBuffer<VoxelDamageCommand>("VoxelDamage");
+            state.EntityManager.AddBuffer<VoxelSeamCut>(m_Stream);
             state.EntityManager.AddBuffer<MicroDebrisSpawn>(m_Stream);
             state.EntityManager.AddBuffer<VoxelSurfaceCue>(m_Stream);
             state.EntityManager.AddComponent<FrameBudgetScheduler>(m_Stream);
@@ -38,10 +39,11 @@ namespace VoxelTear.Destruction
         {
             var em = state.EntityManager;
             var commands = em.GetBuffer<VoxelDamageCommand>(m_Stream);
+            var cuts = em.GetBuffer<VoxelSeamCut>(m_Stream);
             var debris = em.GetBuffer<MicroDebrisSpawn>(m_Stream);
             debris.Clear();
             em.GetBuffer<VoxelSurfaceCue>(m_Stream).Clear();
-            if (commands.IsEmpty)
+            if (commands.IsEmpty && cuts.IsEmpty)
                 return;
 
             // R5: выделение Damage и возврат пустых бриков меняют общие UnsafeList.
@@ -49,12 +51,15 @@ namespace VoxelTear.Destruction
             em.CompleteAllTrackedJobs();
             // CompleteAllTrackedJobs сбрасывает safety handles ранее взятых буферов.
             commands = em.GetBuffer<VoxelDamageCommand>(m_Stream);
+            cuts = em.GetBuffer<VoxelSeamCut>(m_Stream);
             debris = em.GetBuffer<MicroDebrisSpawn>(m_Stream);
             using var touched = new NativeHashSet<int>(64, Allocator.TempJob);
             using var removed = new NativeList<int3>(64, Allocator.TempJob);
+            using var remaining = new NativeReference<int>(VoxelSeamCut.MaxPendingCells, Allocator.TempJob);
             new CarveJob
             {
                 Commands = commands.AsNativeArray(),
+                Cuts = cuts.AsNativeArray(), RemainingCutCells = remaining,
                 Arena = SystemAPI.GetSingleton<VoxelArenaSingleton>().Arena,
                 Palette = SystemAPI.GetSingleton<VoxelMaterialTable>().Table,
                 Debris = debris,
@@ -64,6 +69,7 @@ namespace VoxelTear.Destruction
                 Time = (float)SystemAPI.Time.ElapsedTime,
             }.Run();
             commands.Clear();
+            cuts.Clear();
         }
 
         [BurstCompile]
@@ -71,6 +77,8 @@ namespace VoxelTear.Destruction
         partial struct CarveJob : IJobEntity
         {
             [ReadOnly] public NativeArray<VoxelDamageCommand> Commands;
+            [ReadOnly] public NativeArray<VoxelSeamCut> Cuts;
+            public NativeReference<int> RemainingCutCells;
             public VoxelArena Arena;
             public BlobAssetReference<VoxelMaterialTableBlob> Palette;
             public NativeHashSet<int> Touched;
@@ -86,8 +94,9 @@ namespace VoxelTear.Destruction
                          ref VoxelSplitImpulse impulse, ref DynamicBuffer<VoxelChangedBrick> changes)
             {
                 Removed.Clear();
+                Touched.Clear();
                 m_Cue = default;
-                bool changed = false;
+                bool changed = false, structural = false;
                 int before = h.ActiveVoxelCount;
                 bool fullUpload = gpu.ValueRO && changes.IsEmpty;
                 for (int i = 0; i < Commands.Length && h.ActiveVoxelCount > 0; i++)
@@ -115,17 +124,28 @@ namespace VoxelTear.Destruction
                             impulse.Center = cmd.WorldPosition;
                             impulse.Strength = math.sqrt(2f * math.min(cmd.Energy, 1e6f)) * math.min(10f, cmd.ImpulseScale);
                         }
-                        // Даже после удаления последнего вокселя передаём пустой слот в ScatterMacroSlots.
-                        if (!changed && !fullUpload)
-                        {
-                            if (!gpu.ValueRO) changes.Clear();
-                            for (int k = 0; k < changes.Length; k++) Touched.Add(changes[k].MacroSlot);
-                        }
-                        changed = true;
-                        if (!fullUpload && Touched.Add(slot))
-                            changes.Add(new VoxelChangedBrick { MacroSlot = slot });
+                        TouchSlot(slot, gpu.ValueRO, fullUpload, ref changed, ref changes);
                     }
                 }
+
+                // Ordinary tools take priority, even when their revision has not yet been published.
+                // They only remove solid cells here; wear without a topology change can coexist with a plan.
+                if (h.ActiveVoxelCount == before && h.ActiveVoxelCount > 0)
+                {
+                    for (int i = 0; i < Cuts.Length; i++)
+                    {
+                        var cut = Cuts[i];
+                        if (cut.Target != e || cut.CellCount > RemainingCutCells.Value ||
+                            !ValidateCut(cut, h, transform, bounds.GridOriginOffset, out int3 neighbor)) continue;
+
+                        ApplyCut(cut, neighbor, ref h, transform, bounds.GridOriginOffset, ref impulse,
+                            gpu.ValueRO, fullUpload, ref changed, ref changes);
+                        RemainingCutCells.Value -= cut.CellCount;
+                        structural = true;
+                        break; // at most one seam per target, even if the queue contains a duplicate
+                    }
+                }
+
                 if (changed)
                 {
                     gpu.ValueRW = true;
@@ -137,14 +157,115 @@ namespace VoxelTear.Destruction
                 }
                 if (h.ActiveVoxelCount != before)
                 {
+                    h.AdvanceShapeRevision();
                     stress.ValueRW = true;
                     collider.ValueRW = true;
-                    if (integrity.ValueRO || !h.HasFlag(VoxelVolumeFlags.AllowSplitting) ||
+                    // A broken support requires exact Tier 1 reachability, not just the local cavity shortcut.
+                    if (structural || integrity.ValueRO || !h.HasFlag(VoxelVolumeFlags.AllowSplitting) ||
                         !CavityBorderReconnectionJob.Connected(Arena, h, Removed.AsArray()))
                         integrity.ValueRW = true;
                     else
                         impulse = default;
                 }
+            }
+
+            void TouchSlot(int slot, bool wasDirty, bool fullUpload, ref bool changed, ref DynamicBuffer<VoxelChangedBrick> changes)
+            {
+                // An emptied brick still needs its macro slot updated on the GPU.
+                if (!changed && !fullUpload)
+                {
+                    if (!wasDirty) changes.Clear();
+                    for (int i = 0; i < changes.Length; i++) Touched.Add(changes[i].MacroSlot);
+                }
+                changed = true;
+                if (!fullUpload && Touched.Add(slot)) changes.Add(new VoxelChangedBrick { MacroSlot = slot });
+            }
+
+            unsafe bool ValidateCut(in VoxelSeamCut cut, in VoxelVolumeHeader h, in LocalTransform transform,
+                                    float3 origin, out int3 neighbor)
+            {
+                neighbor = default;
+                ulong selected = cut.CutA | cut.CutB;
+                if (selected == 0 || (selected & ~cut.ContactMask) != 0 || (cut.CutA & cut.CutB) != 0 ||
+                    (cut.Face != BrickFace.PosX && cut.Face != BrickFace.PosY && cut.Face != BrickFace.PosZ) ||
+                    !Palette.IsCreated || !VoxelStressInputs.CanStress(h) || !VoxelBitMath.InBounds(cut.BrickA, h.BrickDims) ||
+                    !math.all(math.isfinite(origin)) || !math.all(math.isfinite(transform.Position))) return false;
+
+                var current = VoxelStressInputs.Capture(h, transform, Palette);
+                if (current.CellSize <= 0f || !VoxelStressInputs.Match(cut.Inputs, current)) return false;
+                neighbor = cut.BrickA + VoxelBitMath.FaceNormal(cut.Face);
+                if (!VoxelBitMath.InBounds(neighbor, h.BrickDims)) return false;
+
+                uint a = Arena.GetBrickHandle(h.ArenaMacroOffset, h.BrickDims, cut.BrickA);
+                uint b = Arena.GetBrickHandle(h.ArenaMacroOffset, h.BrickDims, neighbor);
+                if (a == VoxelArena.EmptyHandle || b == VoxelArena.EmptyHandle) return false;
+                var opposite = VoxelBitMath.Opposite(cut.Face);
+                ulong contact = VoxelBitMath.ExtractFace(Arena.Occupancy((int)a), cut.Face) &
+                    VoxelBitMath.ExtractFace(Arena.Occupancy((int)b), opposite);
+                if (contact != cut.ContactMask) return false;
+
+                // Inspect every original contact and every selected cell before mutating any geometry.
+                ulong hash = cut.OpenPairHash;
+                ref var palette = ref Palette.Value.Materials;
+                ref var matA = ref Arena.Materials((int)a);
+                ref var matB = ref Arena.Materials((int)b);
+                while (contact != 0)
+                {
+                    int bit = math.tzcnt(contact);
+                    ulong flag = 1UL << bit;
+                    contact &= contact - 1;
+                    int3 localA = MacroStressGraph.FaceCell(cut.Face, bit);
+                    int3 localB = MacroStressGraph.FaceCell(opposite, bit);
+                    byte idA = matA.Get(VoxelBitMath.BitIndex(localA)), idB = matB.Get(VoxelBitMath.BitIndex(localB));
+                    if (idA == 0 || idB == 0) return false;
+                    hash = VoxelSeamCut.AddPair(hash, idA, idB);
+                    if ((selected & flag) == 0) continue;
+                    bool onA = (cut.CutA & flag) != 0;
+                    int3 grid = VoxelBitMath.BrickSize * (onA ? cut.BrickA : neighbor) + (onA ? localA : localB);
+                    if (!VoxelBitMath.InBounds(grid, h.VoxelDims) || !MacroStressGraph.CanCut(palette[onA ? idA : idB]) ||
+                        !math.all(math.isfinite(transform.TransformPoint(origin + ((float3)grid + .5f) * h.VoxelSize))))
+                        return false;
+                }
+                return cut.ClosePairHash(hash) == cut.MaterialPairs;
+            }
+
+            void ApplyCut(in VoxelSeamCut cut, int3 neighbor, ref VoxelVolumeHeader h, in LocalTransform transform,
+                          float3 origin, ref VoxelSplitImpulse impulse, bool wasDirty, bool fullUpload,
+                          ref bool changed, ref DynamicBuffer<VoxelChangedBrick> changes)
+            {
+                ulong bits = cut.CutA | cut.CutB;
+                var opposite = VoxelBitMath.Opposite(cut.Face);
+                while (bits != 0)
+                {
+                    int bit = math.tzcnt(bits);
+                    bool onA = ((cut.CutA >> bit) & 1) != 0;
+                    bits &= bits - 1;
+                    int3 brick = onA ? cut.BrickA : neighbor;
+                    int3 grid = VoxelBitMath.BrickSize * brick + MacroStressGraph.FaceCell(onA ? cut.Face : opposite, bit);
+                    byte id = Arena.GetMaterial(h.ArenaMacroOffset, h.BrickDims, grid);
+                    var material = Palette.Value.Materials[id];
+                    float3 point = transform.TransformPoint(origin + ((float3)grid + .5f) * h.VoxelSize);
+                    var effect = new VoxelDamageCommand
+                    {
+                        WorldPosition = point, ImpulseScale = .45f, Seed = cut.Seed(bit),
+                        Energy = math.min(material.Hardness * 2f, float.MaxValue),
+                    };
+                    if (m_Cue.Material == 0) m_Cue = new VoxelSurfaceCue { Material = id, Position = point };
+                    RemoveCell(grid, ref h, transform, origin, effect, material);
+                    impulse.Center = point;
+                    impulse.Strength = math.sqrt(2f * math.min(effect.Energy, 1e6f)) * effect.ImpulseScale;
+                    TouchSlot(VoxelBitMath.MacroIndex(h.ArenaMacroOffset, h.BrickDims, brick),
+                        wasDirty, fullUpload, ref changed, ref changes);
+                }
+            }
+
+            void RemoveCell(int3 voxel, ref VoxelVolumeHeader h, in LocalTransform transform, float3 origin,
+                            in VoxelDamageCommand effect, in VoxelMaterialDef material)
+            {
+                h.ActiveVoxelCount += Arena.SetVoxel(h.ArenaMacroOffset, h.BrickDims, voxel, VoxelMaterialIds.Air);
+                if (Removed.Length <= CavityBorderReconnectionJob.MaxVisited) Removed.Add(voxel);
+                if (Debris.Length < MicroDebrisSpawn.MaxCount)
+                    Emit(voxel, transform, origin, h.VoxelSize, effect, material);
             }
 
             unsafe bool CarveBrick(int handle, int3 brick, ref VoxelVolumeHeader h,
@@ -185,14 +306,7 @@ namespace VoxelTear.Destruction
                         {
                             Arena.GetOrCreateDamage(handle).Set(index, (byte)(previous + units));
                         }
-                        else
-                        {
-                            h.ActiveVoxelCount += Arena.SetVoxel(h.ArenaMacroOffset, h.BrickDims, voxel, VoxelMaterialIds.Air);
-                            if (Removed.Length <= CavityBorderReconnectionJob.MaxVisited)
-                                Removed.Add(voxel);
-                            if (Debris.Length < MicroDebrisSpawn.MaxCount)
-                                Emit(voxel, transform, origin, h.VoxelSize, cmd, mat);
-                        }
+                        else RemoveCell(voxel, ref h, transform, origin, cmd, mat);
                         changed = true;
                     }
                 }

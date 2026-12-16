@@ -149,10 +149,13 @@ namespace VoxelTear.Physics
                     }
                     if (child != Entity.Null)
                     {
+                        // A child gets its own graph and no stress/displacement from the parent.
+                        dst.AdvanceShapeRevision();
                         em.SetComponentData(child, dst);
                         if (render) VoxelRenderResources.AddRenderComponents(em, child);
                     }
                 }
+                h.AdvanceShapeRevision();
                 em.SetComponentData(parent, h);
                 em.GetBuffer<VoxelChangedBrick>(parent).Clear();
                 em.SetComponentEnabled<VoxelGpuDirty>(parent, true);

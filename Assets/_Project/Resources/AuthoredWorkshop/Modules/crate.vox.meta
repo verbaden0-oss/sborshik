@@ -1,0 +1,13 @@
+fileFormatVersion: 2
+guid: afae3ab216d8b7a46997daf0b4356cc3
+ScriptedImporter:
+  internalIDToNameTable: []
+  externalObjects: {}
+  serializedVersion: 2
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+  script: {fileID: 11500000, guid: e89c34b3a6507b20582a005e22138b1a, type: 3}
+  VoxelSize: 0.1
+  AllowSplitting: 1
+  AnchorMode: 0

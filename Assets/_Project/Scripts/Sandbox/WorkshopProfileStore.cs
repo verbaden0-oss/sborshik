@@ -26,7 +26,8 @@ namespace VoxelTear.Sandbox
     {
         public const string ProfileFileName = "signboard.vtp";
         public const string SettingsFileName = "settings.vts";
-        const string Level = "level=workshop.signboard:1";
+        // A geometry revision can make an in-progress checkpoint incompatible without invalidating the print rules.
+        const string Level = "level=" + WorkshopContent.SignLevelId + ":1";
         const string Controls = "controls=ru-RU keyboard.mouse.v1";
         const int MaxReceipts = 8192;
         static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
@@ -52,6 +53,16 @@ namespace VoxelTear.Sandbox
         {
             var data = m_Print.Load();
             return new StoreLoad<SignPrint>(data.Status, data.Value?.Best, data.Value?.Receipts.Length ?? 0);
+        }
+
+        internal AttemptReceipt CheckAttempt(Guid key)
+        {
+            var profile = m_Print.Load();
+            if ((profile.Value != null && Array.IndexOf(profile.Value.Receipts, key) >= 0) ||
+                m_Print.BackupMatches(saved => Array.IndexOf(saved.Receipts, key) >= 0))
+                return AttemptReceipt.Recorded;
+            return profile.Status == StoreStatus.Missing || profile.Status == StoreStatus.Loaded
+                ? AttemptReceipt.Missing : AttemptReceipt.Uncertain;
         }
 
         public StoreWrite<SignPrint> RecordBest(SignPrint candidate)

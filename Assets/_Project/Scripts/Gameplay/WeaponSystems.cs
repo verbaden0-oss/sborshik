@@ -16,6 +16,7 @@ namespace VoxelTear.Gameplay
     [UpdateBefore(typeof(VoxelDamageSystem))]
     public partial struct WeaponSystems : ISystem
     {
+        public const float HammerReach = 2.6f;
         public const int ScatterCount = 12;
         public const int MaxCharges = 8;
         NativeArray<float3> m_Directions;
@@ -64,12 +65,11 @@ namespace VoxelTear.Gameplay
             new AimJob { Arena = arena, Eye = input.Eye, Directions = m_Directions, Hits = m_Hits, Count = rayCount }.Run();
             var hit = m_Hits[0];
             tool.Focus = hit;
-            tool.Hardness = tool.Mass = tool.Stress = 0;
-            tool.StressKnown = tool.Calculating = tool.Portable = false;
+            tool.Hardness = tool.Mass = 0;
+            tool.Portable = false;
             if (hit.Entity != Entity.Null)
             {
                 var e = hit.Entity;
-                var h = em.GetComponentData<VoxelVolumeHeader>(e);
                 tool.Hardness = table.Value.Materials[hit.Material].Hardness;
                 if (em.HasComponent<PhysicsMass>(e))
                 {
@@ -79,12 +79,6 @@ namespace VoxelTear.Gameplay
                 }
                 else if (em.HasComponent<VoxelColliderOwnership>(e))
                     tool.Mass = em.GetComponentData<VoxelColliderOwnership>(e).Mass;
-                tool.Calculating = h.HasFlag(VoxelVolumeFlags.IsAnchored) && !h.HasFlag(VoxelVolumeFlags.IsStaticTerrain)
-                    && em.IsComponentEnabled<VoxelStressDirty>(e);
-                var stress = em.GetBuffer<VoxelBrickStress>(e, true);
-                int slot = VoxelBitMath.MacroIndex(h.ArenaMacroOffset, h.BrickDims, hit.Cell >> 3);
-                for (int i = 0; i < stress.Length; i++)
-                    if (stress[i].MacroSlot == slot) { tool.Stress = stress[i].Ratio; tool.StressKnown = true; break; }
             }
 
             if (input.Tool != DemolitionTool.Hammer || input.Grab) tool.SwingAt = 0;
@@ -119,7 +113,7 @@ namespace VoxelTear.Gameplay
             }
             if (tool.SwingAt > 0 && now >= tool.SwingAt)
             {
-                if (hit.Entity != Entity.Null && hit.Distance <= 2.6f)
+                if (hit.Entity != Entity.Null && hit.Distance <= HammerReach)
                     commands.Add(Brush(hit, 0.45f, 650f, 1.4f, tool.Sequence));
                 tool.SwingAt = 0;
             }

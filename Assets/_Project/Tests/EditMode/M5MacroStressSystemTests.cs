@@ -32,23 +32,28 @@ namespace VoxelTear.Tests.EditMode
             em.SetComponentEnabled<VoxelGpuDirty>(e, false);
             em.SetComponentEnabled<VoxelColliderDirty>(e, false);
 
-            using var commandQuery = em.CreateEntityQuery(ComponentType.ReadOnly<VoxelDamageCommand>());
+            using var commandQuery = em.CreateEntityQuery(ComponentType.ReadOnly<VoxelSeamCut>());
             var stream = commandQuery.GetSingletonEntity();
-            for (int tick = 0; tick < 5 && em.GetBuffer<VoxelDamageCommand>(stream).IsEmpty; tick++)
+            for (int tick = 0; tick < 5 && em.GetBuffer<VoxelSeamCut>(stream).IsEmpty; tick++)
                 stress.Update(world.Unmanaged);
 
             var before = em.GetComponentData<VoxelVolumeHeader>(e);
             var history = em.GetBuffer<VoxelBrickStress>(e);
             Assert.AreEqual(2, history.Length);
             Assert.Greater(history[1].Ratio, 1f);
-            Assert.IsTrue(em.IsComponentEnabled<VoxelGpuDirty>(e));
-            Assert.AreEqual(2, em.GetBuffer<VoxelChangedBrick>(e).Length);
-            var queued = em.GetBuffer<VoxelDamageCommand>(stream);
+            Assert.IsTrue(history[0].Supported && history[1].Supported);
+            Assert.IsFalse(em.IsComponentEnabled<VoxelGpuDirty>(e), "Load-only data must not dirty geometry.");
+            Assert.IsTrue(em.GetBuffer<VoxelChangedBrick>(e).IsEmpty);
+            var queued = em.GetBuffer<VoxelSeamCut>(stream);
             Assert.AreEqual(1, queued.Length);
-            Assert.AreEqual(e, queued[0].TargetEntity);
-            Assert.AreEqual(DamageBrushShape.Obb, queued[0].Shape);
+            Assert.AreEqual(e, queued[0].Target);
+            Assert.AreEqual(BrickFace.PosY, queued[0].Face);
+            Assert.AreEqual(1UL, queued[0].ContactMask);
+            Assert.AreEqual(0UL, queued[0].CutA, "Preserve the anchored side of the equal-strength contact.");
+            Assert.AreEqual(1UL, queued[0].CutB);
 
             damage.Update(world.Unmanaged);
+            Assert.IsTrue(em.GetBuffer<VoxelSeamCut>(stream).IsEmpty);
             var after = em.GetComponentData<VoxelVolumeHeader>(e);
             var arena = VoxelVolumeFactory.GetArena(em);
             Assert.AreEqual(before.ActiveVoxelCount - 1, after.ActiveVoxelCount);

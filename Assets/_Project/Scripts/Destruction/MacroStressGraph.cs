@@ -23,6 +23,7 @@ namespace VoxelTear.Destruction
         public ulong ContactMask;
         public ulong BreakableA;
         public ulong BreakableB;
+        public float ContactArea; // м²: только совпавшие пары на общей грани
         public float Stiffness;
         public float CompressionLimit;
         public float TensionLimit;
@@ -40,6 +41,9 @@ namespace VoxelTear.Destruction
     {
         const float ReferenceVoxelSize = 0.1f; // пределы материалов заданы на грань 0.01 м²
 
+        public static bool CanCut(in VoxelMaterialDef material) =>
+            !material.IsUnbreakable && material.Hardness > 0f && math.isfinite(material.Hardness);
+
         public static unsafe void Build(in VoxelArena arena, in VoxelVolumeHeader header,
                                         BlobAssetReference<VoxelMaterialTableBlob> palette,
                                         NativeList<MacroStressNode> nodes, NativeList<MacroStressSeam> seams)
@@ -52,9 +56,10 @@ namespace VoxelTear.Destruction
 
             int3 dims = header.BrickDims;
             int offset = header.ArenaMacroOffset;
-            float areaScale = size / ReferenceVoxelSize;
+            double areaScale = size / (double)ReferenceVoxelSize;
             areaScale *= areaScale;
-            float volume = size * size * size;
+            double area = (double)size * size;
+            double volume = area * size;
             bool floorAnchored = header.HasFlag(VoxelVolumeFlags.IsAnchored);
             ref var materials = ref palette.Value.Materials;
             using var occupiedNodes = new NativeHashMap<int, int>(math.clamp(header.MacroCapacity, 1, 256), Allocator.Temp);
@@ -75,7 +80,7 @@ namespace VoxelTear.Destruction
 
                 bool anchored = floorAnchored && y == 0 && VoxelBitMath.ExtractFace(occupancy, BrickFace.NegY) != 0UL;
                 ref var brickMaterials = ref arena.Materials((int)handle);
-                float densitySum = 0f;
+                double densitySum = 0;
                 for (int slice = 0; slice < VoxelBitMath.WordsPerBrick; slice++)
                 {
                     ulong word = occupancy.Words[slice];
@@ -94,7 +99,7 @@ namespace VoxelTear.Destruction
                 nodes.Add(new MacroStressNode
                 {
                     Brick = brick, MacroSlot = slot, BrickHandle = (int)handle,
-                    Mass = densitySum * volume, Anchored = anchored,
+                    Mass = FiniteMeasure(densitySum * volume), Anchored = anchored,
                 });
             }
 
@@ -115,7 +120,12 @@ namespace VoxelTear.Destruction
                                     VoxelBitMath.ExtractFace(arena.Occupancy(b.BrickHandle), opposite);
                     if (contact == 0UL)
                         continue;
-                    var seam = new MacroStressSeam { A = i, B = j, Face = face, ContactMask = contact };
+                    var seam = new MacroStressSeam
+                    {
+                        A = i, B = j, Face = face, ContactMask = contact,
+                        ContactArea = FiniteMeasure(area * math.countbits(contact)),
+                    };
+                    double compressionSum = 0, tensionSum = 0, shearSum = 0, frictionSum = 0, stiffnessSum = 0;
                     ref var matA = ref arena.Materials(a.BrickHandle);
                     ref var matB = ref arena.Materials(b.BrickHandle);
                     while (contact != 0UL)
@@ -124,30 +134,35 @@ namespace VoxelTear.Destruction
                         contact &= contact - 1UL;
                         ref var left = ref materials[matA.Get(VoxelBitMath.BitIndex(FaceCell(face, bit)))];
                         ref var right = ref materials[matB.Get(VoxelBitMath.BitIndex(FaceCell(opposite, bit)))];
-                        if (!left.IsUnbreakable) seam.BreakableA |= 1UL << bit;
-                        if (!right.IsUnbreakable) seam.BreakableB |= 1UL << bit;
+                        if (CanCut(left)) seam.BreakableA |= 1UL << bit;
+                        if (CanCut(right)) seam.BreakableB |= 1UL << bit;
 
                         // Каждая пара граней передаёт нагрузку по более слабому материалу.
                         // Пары на одном шве параллельны: вклад неповреждённой арматуры суммируется.
                         float compression = PairLimit(left.CompressiveLimit, right.CompressiveLimit, left.IsUnbreakable, right.IsUnbreakable);
-                        seam.CompressionLimit += compression;
-                        seam.TensionLimit += PairLimit(left.TensileLimit, right.TensileLimit, left.IsUnbreakable, right.IsUnbreakable);
-                        seam.ShearLimit += PairLimit(left.ShearLimit, right.ShearLimit, left.IsUnbreakable, right.IsUnbreakable);
-                        seam.Friction += math.min(Friction(left.FrictionCoeff), Friction(right.FrictionCoeff));
+                        compressionSum += compression;
+                        tensionSum += PairLimit(left.TensileLimit, right.TensileLimit, left.IsUnbreakable, right.IsUnbreakable);
+                        shearSum += PairLimit(left.ShearLimit, right.ShearLimit, left.IsUnbreakable, right.IsUnbreakable);
+                        frictionSum += math.min(Friction(left.FrictionCoeff), Friction(right.FrictionCoeff));
 
                         // В палитре пока нет модуля Юнга. Жёсткость каждой пары оцениваем по
                         // пределу сжатия, делённому на расстояние между центрами бриков.
-                        seam.Stiffness += math.isfinite(compression) ? math.max(1f, compression) : 100000f;
+                        stiffnessSum += math.isfinite(compression) ? math.max(1f, compression) : 100000f;
                     }
-                    seam.CompressionLimit *= areaScale;
-                    seam.TensionLimit *= areaScale;
-                    seam.ShearLimit *= areaScale;
-                    seam.Friction /= seam.ContactCount;
-                    seam.Stiffness *= areaScale / (size * VoxelBitMath.BrickSize);
+                    seam.CompressionLimit = ScaledLimit(compressionSum, areaScale);
+                    seam.TensionLimit = ScaledLimit(tensionSum, areaScale);
+                    seam.ShearLimit = ScaledLimit(shearSum, areaScale);
+                    seam.Friction = FiniteMeasure(frictionSum / seam.ContactCount);
+                    seam.Stiffness = FiniteMeasure(stiffnessSum * areaScale / ((double)size * VoxelBitMath.BrickSize));
                     seams.Add(seam);
                 }
             }
         }
+
+        // A large finite palette/metric value is not an unbreakable limit.
+        static float FiniteMeasure(double value) => (float)math.min(value, (double)float.MaxValue);
+        static float ScaledLimit(double limit, double scale) =>
+            double.IsPositiveInfinity(limit) ? float.PositiveInfinity : FiniteMeasure(limit * scale);
 
         static float Friction(float value) => math.isfinite(value) ? math.max(0f, value) : 0f;
 

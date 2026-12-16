@@ -26,7 +26,7 @@ namespace VoxelTear.ECS.Components
         public byte SampleId; // 1–5 у сменных панелей, 0 у прочих объектов.
     }
 
-    /// <summary>Заголовок OVV в ECS-чанке (~44 байта). Сами воксели живут в VoxelArena.</summary>
+    /// <summary>Заголовок OVV в ECS-чанке. Сами воксели живут в VoxelArena.</summary>
     public struct VoxelVolumeHeader : IComponentData
     {
         public int ArenaMacroOffset;   // Начало макро-сетки OVV в MacroBrickIndices / _GlobalMacroGridBuffer
@@ -36,8 +36,12 @@ namespace VoxelTear.ECS.Components
         public float VoxelSize;        // Размер вокселя в метрах (0.1)
         public int ActiveVoxelCount;   // Число твёрдых вокселей
         public VoxelVolumeFlags Flags;
+        public ulong ShapeRevision;    // Версия материала/связности именно этой сущности, не аренды слота.
+        public ulong AnchorRevision;   // Якорь можно снять и вернуть между кадрами даже при прежних флагах.
 
         public bool HasFlag(VoxelVolumeFlags flag) => (Flags & flag) != 0;
+        public void AdvanceShapeRevision() => ShapeRevision = unchecked(ShapeRevision + 1);
+        public void AdvanceAnchorRevision() => AnchorRevision = unchecked(AnchorRevision + 1);
     }
 
     /// <summary>Tight AABB непустых вокселей в локальных координатах OVV (метры, относительно пивота = CoM).</summary>
@@ -89,6 +93,21 @@ namespace VoxelTear.ECS.Components
     /// <summary>Нужен новый расчёт нагрузок после изменения формы или опор.</summary>
     public struct VoxelStressDirty : IComponentData, IEnableableComponent { }
 
+    /// <summary>Входные данные последнего расчёта; экземпляр принадлежит сущности, не handle арены.</summary>
+    public struct VoxelStressState : IComponentData
+    {
+        public ulong ShapeRevision;
+        public ulong AnchorRevision;
+        public int MacroOffset;
+        public int3 BrickDims;
+        public int3 VoxelDims;
+        public float CellSize;
+        public float3 Gravity;
+        public BlobAssetReference<VoxelMaterialTableBlob> Palette;
+        public VoxelVolumeFlags Flags;
+        public bool Evaluated;
+    }
+
     [InternalBufferCapacity(0)]
     public struct VoxelBrickStress : IBufferElementData
     {
@@ -96,6 +115,7 @@ namespace VoxelTear.ECS.Components
         public float Ratio;
         public float3 Displacement;
         public ushort Age;
+        public bool Supported;
     }
 
     /// <summary>Включается при изменении геометрии; сбрасывается после сборки CompoundCollider.</summary>

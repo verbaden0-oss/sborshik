@@ -3,18 +3,17 @@ using System.Runtime.InteropServices;
 using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
+using UnityEngine.Rendering;
 using VoxelTear.Core;
+using VoxelTear.ECS.Components;
 
 namespace VoxelTear.Rendering
 {
-    /// <summary>Заголовок обновления одного брика (16 байт, совпадает с HLSL BrickUpload).</summary>
+    /// <summary>Handle назначения. Нагрузку передаёт отдельный канал ScatterStress.</summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct BrickUploadHeader
     {
-        public uint DstBrickIndex; // brickHandle = индекс в GPU-пулах
-        public float Stress;       // нормализованное напряжение [0..1] (заполняет солвер M5)
-        public uint Pad0;
-        public uint Pad1;
+        public uint DstBrickIndex;
     }
 
     /// <summary>Запись палитры для GPU (16 байт, совпадает с HLSL GpuMaterial).</summary>
@@ -61,18 +60,25 @@ namespace VoxelTear.Rendering
         static readonly int s_BrickCountId    = Shader.PropertyToID("_BrickUploadCount");
         static readonly int s_BrickBaseId     = Shader.PropertyToID("_BrickUploadBase");
 
+        static readonly int s_StressUpdatesId = Shader.PropertyToID("_StressUpdates");
+        static readonly int s_StressCountId = Shader.PropertyToID("_StressUpdateCount");
+        static readonly int s_StressBaseId = Shader.PropertyToID("_StressUpdateBase");
+
         readonly ComputeShader m_Compute;
         readonly int m_MacroKernel;
         readonly int m_BrickKernel;
+        readonly int m_StressKernel;
 
         GraphicsBuffer m_MacroGrid, m_Occupancy, m_Materials, m_Stress, m_Palette;
         GraphicsBuffer m_MacroUpdates, m_Headers, m_StagingOcc, m_StagingMat;
-        GraphicsBuffer m_Damage, m_StagingDmg;
+        GraphicsBuffer m_Damage, m_StagingDmg, m_StressUpdates;
 
         public int MacroCapacity { get; private set; }
         public int BrickCapacity { get; private set; }
         public int UploadedBricksLastFrame { get; private set; }
         public int UploadedMacroSlotsLastFrame { get; private set; }
+        public int UploadedStressEntriesLastFrame { get; private set; }
+        public long TotalUploadedStressEntries { get; private set; }
         public long TotalUploadedBricks { get; private set; }
         public bool PaletteUploaded { get; private set; }
 
@@ -86,6 +92,7 @@ namespace VoxelTear.Rendering
             m_Compute = scatterCompute ? scatterCompute : throw new ArgumentNullException(nameof(scatterCompute));
             m_MacroKernel = m_Compute.FindKernel("ScatterMacroSlots");
             m_BrickKernel = m_Compute.FindKernel("ScatterBricks");
+            m_StressKernel = m_Compute.FindKernel("ScatterStress");
 
             m_Palette = new GraphicsBuffer(GraphicsBuffer.Target.Structured, VoxelMaterialPalette.Count, 16);
             AllocatePools(math.max(initialMacroSlots, 1), math.max(initialBricks, 1));
@@ -151,7 +158,7 @@ namespace VoxelTear.Rendering
 
             if (headers.Length > 0)
             {
-                EnsureStaging(ref m_Headers, headers.Length, 16);
+                EnsureStaging(ref m_Headers, headers.Length, 4);
                 EnsureStaging(ref m_StagingOcc, headers.Length * OccupancyWordsPerBrick, 8);
                 EnsureStaging(ref m_StagingMat, headers.Length * MaterialWordsPerBrick, 4);
                 EnsureStaging(ref m_StagingDmg, headers.Length * DamageWordsPerBrick, 4);
@@ -165,7 +172,6 @@ namespace VoxelTear.Rendering
                 m_Compute.SetBuffer(m_BrickKernel, s_StagingMatId, m_StagingMat);
                 m_Compute.SetBuffer(m_BrickKernel, s_OccupancyId, m_Occupancy);
                 m_Compute.SetBuffer(m_BrickKernel, s_MaterialId, m_Materials);
-                m_Compute.SetBuffer(m_BrickKernel, s_StressId, m_Stress);
                 m_Compute.SetBuffer(m_BrickKernel, s_DamageId, m_Damage);
                 m_Compute.SetBuffer(m_BrickKernel, s_StagingDmgId, m_StagingDmg);
                 m_Compute.SetInt(s_BrickCountId, headers.Length);
@@ -180,6 +186,32 @@ namespace VoxelTear.Rendering
             }
         }
 
+        internal void UploadStress(NativeArray<uint2> updates)
+        {
+            UploadedStressEntriesLastFrame = updates.Length;
+            TotalUploadedStressEntries += updates.Length;
+            if (updates.Length == 0) return;
+            EnsureStaging(ref m_StressUpdates, updates.Length, 8);
+            m_StressUpdates.SetData(updates);
+            m_Compute.SetBuffer(m_StressKernel, s_StressUpdatesId, m_StressUpdates);
+            m_Compute.SetBuffer(m_StressKernel, s_StressId, m_Stress);
+            m_Compute.SetInt(s_StressCountId, updates.Length);
+            const int cellsPerDispatch = ThreadsPerGroup * MaxGroupsPerDispatch;
+            for (int offset = 0; offset < updates.Length; offset += cellsPerDispatch)
+            {
+                int count = math.min(cellsPerDispatch, updates.Length - offset);
+                m_Compute.SetInt(s_StressBaseId, offset);
+                m_Compute.Dispatch(m_StressKernel, (count + ThreadsPerGroup - 1) / ThreadsPerGroup, 1, 1);
+            }
+        }
+
+        /// <summary>Opt-in smoke: asynchronously read the actual heat scalar used by the shader.</summary>
+        public AsyncGPUReadbackRequest ReadStressForDiagnostics(uint handle)
+        {
+            if (handle >= (uint)BrickCapacity) throw new ArgumentOutOfRangeException(nameof(handle));
+            return AsyncGPUReadback.Request(m_Stress, sizeof(float), checked((int)handle * sizeof(float)));
+        }
+
         public void Dispose()
         {
             ReleasePools();
@@ -189,7 +221,8 @@ namespace VoxelTear.Rendering
             m_StagingOcc?.Release();
             m_StagingMat?.Release();
             m_StagingDmg?.Release();
-            m_StagingDmg = null;
+            m_StressUpdates?.Release();
+            m_StagingDmg = m_StressUpdates = null;
             m_Palette = m_MacroUpdates = m_Headers = m_StagingOcc = m_StagingMat = null;
         }
 
@@ -206,15 +239,19 @@ namespace VoxelTear.Rendering
             m_Stress    = new GraphicsBuffer(GraphicsBuffer.Target.Structured, bricks, 4) { name = "_GlobalBrickStressBuffer" };
             m_Damage    = new GraphicsBuffer(GraphicsBuffer.Target.Structured, bricks * DamageWordsPerBrick, 4) { name = "_GlobalBrickDamageBuffer" };
 
-            // Начальное состояние: все слоты пусты, напряжения нулевые (содержимое новых буферов не определено).
+            // A new GPU slot has no reading, not a computed zero load.
             using (var empty = new NativeArray<uint>(macroSlots, Allocator.Temp, NativeArrayOptions.UninitializedMemory))
             {
                 var e = empty;
                 for (int i = 0; i < e.Length; i++) e[i] = VoxelArena.EmptyHandle;
                 m_MacroGrid.SetData(e);
             }
-            using (var zeros = new NativeArray<float>(bricks, Allocator.Temp, NativeArrayOptions.ClearMemory))
-                m_Stress.SetData(zeros);
+            using (var values = new NativeArray<float>(bricks, Allocator.Temp, NativeArrayOptions.UninitializedMemory))
+            {
+                var data = values;
+                for (int i = 0; i < data.Length; i++) data[i] = VoxelStressReadout.NoHeat;
+                m_Stress.SetData(data);
+            }
 
             Shader.SetGlobalBuffer(s_MacroGridId, m_MacroGrid);
             Shader.SetGlobalBuffer(s_OccupancyId, m_Occupancy);

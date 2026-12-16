@@ -63,6 +63,9 @@ namespace VoxelTear.VoxImport
         public float VoxelSize;
         public bool AllowSplitting;
         public VoxAnchorMode DefaultAnchor;
+        // Authored rooms explicitly opt into shared material presets, other VOX assets retain imported colors.
+        public byte CanonicalMaterial;
+        public bool NoCollider, PreciseCollider, StaticTerrain;
         public FixedString128Bytes Label;
     }
 

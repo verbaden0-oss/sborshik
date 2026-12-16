@@ -80,6 +80,7 @@ namespace VoxelTear.Physics
                 {
                     var e = large[i].Entity;
                     var h = em.GetComponentData<VoxelVolumeHeader>(e);
+                    if (!h.HasFlag(VoxelVolumeFlags.IsAnchored)) h.AdvanceAnchorRevision();
                     h.Flags = (h.Flags & ~VoxelVolumeFlags.AllowSplitting) | VoxelVolumeFlags.IsAnchored;
                     em.SetComponentData(e, h);
                     Freeze(em, e);

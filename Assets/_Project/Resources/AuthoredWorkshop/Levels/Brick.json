@@ -1,0 +1,158 @@
+{
+  "schema": 1,
+  "version": 1,
+  "min": {
+    "x": -7.1,
+    "y": -0.25,
+    "z": -7.1
+  },
+  "max": {
+    "x": 7.1,
+    "y": 4.4,
+    "z": 7.1
+  },
+  "entry": {
+    "x": 0,
+    "y": 1.05,
+    "z": -2
+  },
+  "entryYaw": 0,
+  "returnPoint": {
+    "x": 0,
+    "y": 1.05,
+    "z": -3.5
+  },
+  "returnYaw": 0,
+  "floorId": "room.floor",
+  "goalId": "room.focus",
+  "goalKind": "remove-cells",
+  "actionPreset": "workshop.v1",
+  "maxParts": 16,
+  "maxCells": 100000,
+  "maxMacroSlots": 1200,
+  "id": "lab.brick",
+  "title": "Кирпичная",
+  "brief": "Сделайте выемку на кирпичном блоке. Ящики можно перенести.",
+  "order": 2,
+  "goalCells": 28,
+  "lightTint": {
+    "r": 1,
+    "g": 0.86,
+    "b": 0.68,
+    "a": 1
+  },
+  "lightIntensity": 1.15,
+  "soundGain": 0.93,
+  "objects": [
+    {
+      "id": "room.floor",
+      "module": "kit.floor",
+      "position": {
+        "x": 0,
+        "y": -0.2,
+        "z": 0
+      },
+      "yaw": 0,
+      "scale": 1
+    },
+    {
+      "id": "room.return",
+      "module": "kit.pad",
+      "position": {
+        "x": 0,
+        "y": 0.012,
+        "z": -3.5
+      },
+      "yaw": 0,
+      "scale": 1
+    },
+    {
+      "id": "room.wall.back",
+      "module": "kit.wall",
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 5.3
+      },
+      "yaw": 0,
+      "scale": 1
+    },
+    {
+      "id": "room.wall.left",
+      "module": "kit.wall",
+      "position": {
+        "x": -5.6,
+        "y": 0,
+        "z": 0
+      },
+      "yaw": 90,
+      "scale": 1
+    },
+    {
+      "id": "room.wall.right",
+      "module": "kit.wall",
+      "position": {
+        "x": 5.6,
+        "y": 0,
+        "z": 0
+      },
+      "yaw": 90,
+      "scale": 1
+    },
+    {
+      "id": "room.focus",
+      "module": "kit.heavy",
+      "position": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "yaw": 0,
+      "scale": 1
+    },
+    {
+      "id": "room.marker",
+      "module": "kit.marker",
+      "position": {
+        "x": 0,
+        "y": 2.55,
+        "z": -0.27
+      },
+      "yaw": 0,
+      "scale": 1
+    },
+    {
+      "id": "room.frame",
+      "module": "kit.frame",
+      "position": {
+        "x": 2.5,
+        "y": 0,
+        "z": 2
+      },
+      "yaw": 35,
+      "scale": 1
+    },
+    {
+      "id": "room.crate",
+      "module": "kit.crate",
+      "position": {
+        "x": -2.2,
+        "y": 0.005,
+        "z": 1.5
+      },
+      "yaw": 25,
+      "scale": 1
+    },
+    {
+      "id": "room.spare",
+      "module": "kit.crate",
+      "position": {
+        "x": 2.7,
+        "y": 0.005,
+        "z": -0.5
+      },
+      "yaw": -24,
+      "scale": 1
+    }
+  ]
+}
